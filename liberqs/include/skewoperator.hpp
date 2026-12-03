@@ -34,11 +34,15 @@ struct KBTupleHash {
 class SkewOperator {
 private:
   std::vector<KetBra> ketbras;
-  size_t n_kbs{0uz};
+  QSpace ket_scope_, bra_scope_;
+  bool typed_ = false;
 
 public:
   SkewOperator() = default;
-  SkewOperator(std::vector<KetBra> kbs) : ketbras(kbs), n_kbs{0uz} {}
+  SkewOperator(std::vector<KetBra> kbs);
+  SkewOperator(QSpace ket_scope, QSpace bra_scope)
+      : ket_scope_(ket_scope), bra_scope_(bra_scope), typed_(true) {}
+  bool HasScopes() const { return typed_; }
 
   void AddKetBra(const KetBra &kb);
   void AddKetBra(KetBra &&kb);
@@ -50,21 +54,14 @@ public:
 
   auto size() const { return ketbras.size(); }
   auto empty() const { return ketbras.empty(); }
-  auto GetKetSpace() const {
-    if (empty())
-      return QSpace{0};
-    return GetSpace(ketbras[0].ket);
-  }
-  auto GetBraSpace() const {
-    if (empty())
-      return QSpace{0};
-    return GetSpace(ketbras[0].bra);
-  }
+  QSpace GetKetSpace() const { return ket_scope_; }
+  QSpace GetBraSpace() const { return bra_scope_; }
 
   auto operator[](size_t index) const { return ketbras[index]; }
   auto operator[](size_t index) -> KetBra & { return ketbras[index]; }
 };
 
+SkewOperator ScalarMap(complex value);
 SkewOperator FromKet(std::shared_ptr<SumState> sum);
 SkewOperator FromBra(std::shared_ptr<SumState> sum);
 
@@ -80,4 +77,3 @@ std::ostream &operator<<(std::ostream &os, const KetBra &kb);
 void Add(SkewOperator &o1, const SkewOperator &o2);
 void Multiply(SkewOperator &o, const complex &c);
 SkewOperator Multiply(const SkewOperator &o1, const SkewOperator &o2);
-SkewOperator Multiply_double(const SkewOperator &o1, const SkewOperator &o2);

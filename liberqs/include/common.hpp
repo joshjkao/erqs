@@ -4,7 +4,7 @@
 #include <memory>
 #include <variant>
 
-constexpr size_t NQUBITS = 4;
+constexpr size_t NQUBITS = 6;
 using complex = std::complex<double>;
 using QSpace = std::bitset<NQUBITS>;
 using BitString = std::bitset<NQUBITS>;

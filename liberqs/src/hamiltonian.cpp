@@ -1,8 +1,8 @@
 #include "hamiltonian.hpp"
 #include "validation.hpp"
-#include <fstream>
 #include <iostream>
 #include <ranges>
+#include <fstream>
 
 PauliHamiltonian ReadFromFile(const std::string &filename) {
   std::ifstream file(filename);
@@ -86,10 +86,7 @@ PauliHamiltonian RandomHamiltonian(size_t n_terms, QSpace space,
   return H;
 }
 
-#include <iostream>
-#include <vector>
-
-void Print(const PauliHamiltonian& h) {
+void Print(const PauliHamiltonian &h) {
   // check to ensure vectors are aligned
   if (h.coeffs.size() != h.operators.size()) {
     std::cerr << "Error: Number of coefficients and operators do not match.\n";
@@ -98,10 +95,10 @@ void Print(const PauliHamiltonian& h) {
 
   for (size_t i = 0; i < h.coeffs.size(); ++i) {
     std::cout << h.coeffs[i];
-    const auto& op = h.operators[i];
-    
-    size_t num_qubits = op.x.size(); 
-    
+    const auto &op = h.operators[i];
+
+    size_t num_qubits = op.x.size();
+
     for (size_t j = 0; j < num_qubits; ++j) {
       if (op.x[j]) {
         std::cout << " " << (j + 1) << " X";

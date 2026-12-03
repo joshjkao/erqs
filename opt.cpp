@@ -3,6 +3,7 @@
 #include "operations.hpp"
 #include "optimization.hpp"
 #include "quantumstate.hpp"
+#include "utility.hpp"
 #include "validation.hpp"
 #include <argparse/argparse.hpp>
 #include <array>
@@ -13,27 +14,21 @@
 #include <print>
 #include <random>
 
-long time_in_ms(auto func) {
-  auto start = std::chrono::high_resolution_clock::now();
-  func();
-  auto end = std::chrono::high_resolution_clock::now();
-  auto duration =
-      std::chrono::duration_cast<std::chrono::milliseconds>(end - start);
-  return duration.count();
-}
-
 void random_update(std::shared_ptr<SumState> root, std::mt19937 &gen) {
   std::uniform_int_distribution<int> dist(0, 2);
   int rand = dist(gen);
   if (rand == 0) {
-    std::println("attempting a random term addition");
+    // std::println("attempting a random term addition");
     AddRandomTerm(root, 3, gen);
   } else if (rand == 1) {
-    std::println("attempting a random unification");
+    // std::println("attempting a random unification");
     UnifyRandom(root, gen);
   } else {
-    std::println("attempting to remove a random term");
+    // std::println("attempting to remove a random term");
+    Normalize(root);
+    Prune(root, 1e-10);
     RemoveRandomTerm(root, gen);
+    Normalize(root);
   }
 }
 
@@ -45,6 +40,7 @@ int main(int argc, char **argv) {
   parser.add_argument("-S", "--start-temperature").scan<'g', double>();
   parser.add_argument("-E", "--end-temperature").scan<'g', double>();
   parser.add_argument("-O", "--output").default_value("out.csv");
+  parser.add_argument("--save-every").scan<'d', size_t>().default_value(100uz);
 
   parser.parse_args(argc, argv);
 
@@ -54,18 +50,21 @@ int main(int argc, char **argv) {
   std::string out_file = parser.get<std::string>("--output");
   const double T_start = parser.get<double>("--start-temperature");
   const double T_end = parser.get<double>("--end-temperature");
+  size_t save_every = parser.get<size_t>("--save-every");
 
+  std::cout << "program parameters: " << "\n";
   std::cout << "using hamiltonian " << h_file << "\n";
-  std::cout << "performing " << num_updates << "updates\n";
+  std::cout << "performing " << num_updates << " updates\n";
   std::cout << "starting temperature " << T_start << "\n";
   std::cout << "ending temperature " << T_end << "\n";
   std::cout << "lambda is " << lambda << "\n";
+  std::cout << "save every " << save_every << " updates\n";
 
   std::random_device rd;
   auto seed = rd();
   std::mt19937 gen{seed};
-  auto root = ZeroOneTensor(ONES);
-  // auto root = RandomSumState(3, 2, 2, ONES, gen);
+  // auto root = ZeroOneTensor(ONES);
+  auto root = RandomSumState(3, 2, 2, ONES, gen);
 
   Simplify(root);
   Validate(root, CHECK_ALL);
@@ -85,11 +84,22 @@ int main(int argc, char **argv) {
   double minf_local = OptimizeCoefficients(H, root);
 
   double current_cost = cost_function(root, minf_local, lambda);
-  std::cout << "localized min " << minf_local << "\n";
+  // std::cout << "localized min " << minf_local << "\n";
 
   std::vector<double> energies(num_updates, 0);
   std::vector<size_t> n_nodes(num_updates, 0);
   std::vector<double> free_energy(num_updates, 0);
+  std::vector<long> update_time_ms(num_updates, 0);
+
+  auto save_to_file = [&](size_t last_index) -> void {
+    std::ofstream ofile(out_file);
+    ofile << "energy,memory,free_energy,update_time_ms\n";
+    for (size_t i = 0; i <= last_index; ++i) {
+      ofile << energies[i] << "," << n_nodes[i] << "," << free_energy[i] << ","
+            << update_time_ms[i] << "\n";
+    }
+    ofile.close();
+  };
 
   std::uniform_real_distribution<double> uniform_dist(0.0, 1.0);
 
@@ -110,11 +120,13 @@ int main(int argc, char **argv) {
     auto root_cpy = Clone(root);
     random_update(root_cpy, gen);
     Simplify(root_cpy);
-    Validate(root_cpy, CHECK_ALL);
-    Print(root_cpy);
+    // Validate(root_cpy, CHECK_ALL);
+    // Print(root_cpy);
 
-    double new_minf_local = OptimizeCoefficients(H, root_cpy);
-    std::cout << "localized min " << new_minf_local << "\n";
+    auto [time, new_minf_local] =
+        time_in_ms([&]() { return OptimizeCoefficients(H, root_cpy); });
+    // double new_minf_local = OptimizeCoefficients(H, root_cpy);
+    // std::cout << "localized min " << new_minf_local << "\n";
 
     Normalize(root_cpy);
 
@@ -134,30 +146,30 @@ int main(int argc, char **argv) {
       root = std::move(root_cpy);
       minf_local = new_minf_local;
       current_cost = new_cost;
-      std::cout << "change accepted (dF = " << delta_cost << ", T = " << T_mc
-                << ")\n";
+      // std::cout << "change accepted (dF = " << delta_cost << ", T = " << T_mc
+      // << ")\n";
 
       if (current_cost < best_cost) {
         best_root = Clone(root);
         best_cost = current_cost;
       }
     } else {
-      std::cout << "change rejected (dF = " << delta_cost << ", T = " << T_mc
-                << ")\n";
+      // std::cout << "change rejected (dF = " << delta_cost << ", T = " << T_mc
+      // << ")\n";
     }
 
     energies[i] = minf_local;
     n_nodes[i] = CountNodes(root);
     free_energy[i] = current_cost;
+    update_time_ms[i] = time;
+
+    if (i > 0 && (i % save_every == 0)) {
+      save_to_file(i);
+      std::cout << "finished update " << i << "\n";
+    }
   }
 
-  Print(root);
+  save_to_file(num_updates - 1);
+
   std::cout << "final minimum energy: " << minf_local << "\n";
-
-  std::ofstream ofile(out_file);
-  ofile << "energy,memory,free_energy\n";
-  for (size_t i = 0; i < num_updates; ++i) {
-    ofile << energies[i] << "," << n_nodes[i] << "," << free_energy[i] << "\n";
-  }
-  ofile.close();
 }

@@ -5,9 +5,10 @@
 #include <cassert>
 #include <iostream>
 #include <ranges>
+#include <stdexcept>
 
 SkewOperator FromKet(std::shared_ptr<SumState> sum) {
-  SkewOperator ret;
+  SkewOperator ret(sum->space, {});
   std::shared_ptr<PureState> zero = MakePure(QSpace{0}, QSpace{0});
   for (const auto &[coeff, prod] : std::views::zip(sum->coeffs, sum->states)) {
     ret.AddKetBra({.coeff = coeff, .ket = prod, .bra = zero});
@@ -16,7 +17,7 @@ SkewOperator FromKet(std::shared_ptr<SumState> sum) {
 }
 
 SkewOperator FromBra(std::shared_ptr<SumState> sum) {
-  SkewOperator ret;
+  SkewOperator ret({}, sum->space);
   std::shared_ptr<PureState> zero = MakePure(QSpace{0}, QSpace{0});
   for (const auto &[coeff, prod] : std::views::zip(sum->coeffs, sum->states)) {
     ret.AddKetBra({.coeff = std::conj(coeff), .ket = zero, .bra = prod});
@@ -61,23 +62,49 @@ std::ostream &operator<<(std::ostream &os, const KetBra &kb) {
   return os;
 }
 
+SkewOperator::SkewOperator(std::vector<KetBra> kbs) : ketbras(std::move(kbs)) {
+  if (!ketbras.empty()) {
+    typed_ = true;
+    ket_scope_ = GetSpace(ketbras.front().ket);
+    bra_scope_ = GetSpace(ketbras.front().bra);
+  }
+}
+
 void SkewOperator::AddKetBra(const KetBra &kb) {
-  ketbras.push_back(kb);
-  n_kbs++;
+  AddKetBra(KetBra{kb});
 }
 
 void SkewOperator::AddKetBra(KetBra &&kb) {
-  ketbras.emplace_back(kb);
-  n_kbs++;
+  if (!typed_) {
+    ket_scope_ = GetSpace(kb.ket);
+    bra_scope_ = GetSpace(kb.bra);
+    typed_ = true;
+  }
+  ketbras.push_back(std::move(kb));
 }
 
-void Add(SkewOperator &o1, const SkewOperator &o2) {
-  // assert(o1.GetBraSpace() == o1.GetBraSpace());
-  // assert(o2.GetBraSpace() == o2.GetKetSpace());
-  for (const auto &kb : o2) {
-    o1.AddKetBra(kb);
+SkewOperator ScalarMap(complex value) {
+  auto scalar = MakePure(0UL, 0UL);
+  return SkewOperator{{KetBra{value, scalar, scalar}}};
+}
+
+void Add(SkewOperator &left, const SkewOperator &right) {
+  if (!right.HasScopes())
+    return;
+  if (!left.HasScopes()) {
+    left = right;
+    return;
   }
-  o1 = Simplify(o1);
+  if (left.GetBraSpace() != right.GetBraSpace() ||
+      left.GetKetSpace() != right.GetKetSpace())
+    throw std::invalid_argument("cannot add maps with different scopes");
+  if (&left == &right) {
+    Multiply(left, 2.);
+    return;
+  }
+  for (const auto &term : right)
+    left.AddKetBra(term);
+  left = Simplify(left);
 }
 
 void Multiply(SkewOperator &o, const complex &c) {
@@ -87,7 +114,13 @@ void Multiply(SkewOperator &o, const complex &c) {
 }
 
 SkewOperator Multiply(const SkewOperator &o1, const SkewOperator &o2) {
-  SkewOperator ret{};
+  auto shared = o1.GetBraSpace() & o2.GetKetSpace();
+  auto ket_free = o2.GetKetSpace() & ~shared;
+  auto bra_free = o1.GetBraSpace() & ~shared;
+  if ((o1.GetKetSpace() & ket_free).any() ||
+      (o2.GetBraSpace() & bra_free).any())
+    throw std::invalid_argument("map composition would duplicate a free index");
+  SkewOperator ret(o1.GetKetSpace() | ket_free, o2.GetBraSpace() | bra_free);
   for (const auto &kb1 : o1) {
     for (const auto &kb2 : o2) {
       SkewOperator o3 = Simplify(Inner(kb1.bra, kb2.ket));
@@ -96,25 +129,6 @@ SkewOperator Multiply(const SkewOperator &o1, const SkewOperator &o2) {
         if (coeff != 0.0)
           ret.AddKetBra(
               {coeff, Tensor(kb3.ket, kb1.ket), Tensor(kb3.bra, kb2.bra)});
-      }
-    }
-  }
-  return Simplify(ret);
-}
-
-SkewOperator Multiply_double(const SkewOperator &o1, const SkewOperator &o2) {
-  SkewOperator ret{};
-  for (const auto &kb1 : o1) {
-    for (const auto &kb2 : o2) {
-      SkewOperator o3 = Simplify(Inner(kb1.bra, kb2.ket));
-      SkewOperator o4 = Simplify(Inner(kb2.bra, kb1.ket));
-      for (auto &kb3 : o3) {
-        for (auto &kb4 : o4) {
-          complex coeff = kb1.coeff * kb2.coeff * kb3.coeff * kb4.coeff;
-          if (coeff != 0.0)
-            ret.AddKetBra({kb1.coeff * kb2.coeff * kb3.coeff * kb4.coeff,
-                           Tensor(kb3.ket, kb4.ket), Tensor(kb3.bra, kb4.bra)});
-        }
       }
     }
   }

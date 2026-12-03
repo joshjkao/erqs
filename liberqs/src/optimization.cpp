@@ -2,205 +2,128 @@
 #include "operations.hpp"
 #include "quantumstate.hpp"
 #include <cmath>
+#include <algorithm>
+#include <unordered_set>
 #include <cstddef>
 #include <memory>
-#include <nlopt.hpp>
 #include <optional>
-#include <random>
 #include <ranges>
 #include <stdexcept>
 #include <unordered_map>
 #include <variant>
 
-static void set_coefficients(std::vector<complex> &,
-                             std::shared_ptr<PureState> &) {
-  return;
+namespace {
+std::vector<complex> InterleavedCoefficients(const std::vector<double> &coeffs) {
+  if (coeffs.size() % 2 != 0)
+    throw std::invalid_argument("complex coefficients require real/imaginary pairs");
+  std::vector<complex> result;
+  result.reserve(coeffs.size() / 2);
+  for (size_t i = 0; i < coeffs.size(); i += 2)
+    result.emplace_back(coeffs[i], coeffs[i + 1]);
+  return result;
 }
-static void set_coefficients(std::vector<complex> &coeffs,
-                             std::shared_ptr<SumState> &state);
-static void set_coefficients(std::vector<complex> &coeffs,
-                             std::shared_ptr<ProductState> &state) {
-  for (auto &s : state->states) {
-    set_coefficients(coeffs, s);
-  }
+
+// Preserve the original root-first, reverse-input coefficient ordering.
+void CoefficientNodes(const std::shared_ptr<SumState> &state,
+                      std::vector<std::shared_ptr<SumState>> &nodes,
+                      std::unordered_set<const SumState *> &seen) {
+  if (!seen.insert(state.get()).second)
+    return;
+  nodes.push_back(state);
+  for (const auto &node : state->states)
+    if (auto *prod = std::get_if<std::shared_ptr<ProductState>>(&node))
+      for (const auto &factor : (*prod)->states)
+        CoefficientNodes(factor, nodes, seen);
 }
-static void set_coefficients(std::vector<complex> &coeffs,
-                             std::shared_ptr<SumState> &state) {
-  for (auto &c : state->coeffs) {
-    if (coeffs.empty())
-      throw std::runtime_error("not enough coefficients to set");
-    c = coeffs.back();
-    coeffs.pop_back();
-  }
-  for (auto &s : state->states) {
-    std::visit([&](auto &e) { set_coefficients(coeffs, e); }, s);
-  }
 }
+
 void SetCoefficients(const std::vector<complex> &coeffs,
                      std::shared_ptr<SumState> &state) {
-  auto coeffscp = coeffs;
-  set_coefficients(coeffscp, state);
-  if (!coeffscp.empty())
-    throw std::runtime_error("too many coefficients passed to set");
+  std::vector<std::shared_ptr<SumState>> nodes;
+  std::unordered_set<const SumState *> seen;
+  CoefficientNodes(state, nodes, seen);
+  size_t total = 0;
+  for (const auto &node : nodes)
+    total += node->coeffs.size();
+  if (total != coeffs.size())
+    throw std::invalid_argument("coefficient count does not match circuit");
+  for (const auto &node : nodes)
+    for (auto &c : node->coeffs)
+      c = coeffs[--total];
 }
+
 void SetCoefficients(const std::vector<double> &coeffs,
                      std::shared_ptr<SumState> &state) {
-  std::vector<complex> coeffs_complex;
-  for (size_t i = 0; i < coeffs.size(); ++i) {
-    double re = coeffs[i++];
-    double im = coeffs[i];
-    coeffs_complex.push_back({re, im});
-  }
-  SetCoefficients(coeffs_complex, state);
+  SetCoefficients(InterleavedCoefficients(coeffs), state);
 }
 
 void SetCoefficients_shallow(const std::vector<complex> &coeffs,
                              std::shared_ptr<SumState> &state) {
   if (state->coeffs.size() != coeffs.size())
-    throw std::runtime_error("list size mismatch");
+    throw std::invalid_argument("coefficient count does not match sum");
   state->coeffs = coeffs;
 }
+
 void SetCoefficients_shallow(const std::vector<double> &coeffs,
                              std::shared_ptr<SumState> &state) {
-  std::vector<complex> coeffs_complex;
-  for (size_t i = 0; i < coeffs.size(); ++i) {
-    double re = coeffs[i++];
-    double im = coeffs[i];
-    coeffs_complex.push_back({re, im});
-  }
-  SetCoefficients_shallow(coeffs_complex, state);
+  SetCoefficients_shallow(InterleavedCoefficients(coeffs), state);
 }
 
-static size_t count_coefficients(const std::shared_ptr<PureState> &) {
-  return 0;
-}
-static size_t count_coefficients(const std::shared_ptr<ProductState> &state) {
-  size_t ret = 0;
-  for (const auto &s : state->states) {
-    ret += CountCoefficients(s);
-  }
-  return ret;
-}
 size_t CountCoefficients(const std::shared_ptr<SumState> &state) {
-  size_t ret = state->coeffs.size();
-  for (const auto &s : state->states) {
-    ret += std::visit([](const auto &e) { return count_coefficients(e); }, s);
-  }
-  return ret;
-};
+  size_t total = 0;
+  for (const auto &sum : CollectSums(state))
+    total += sum->coeffs.size();
+  return total;
+}
 
 size_t CountCoefficients_shallow(const std::shared_ptr<SumState> &state) {
   return state->coeffs.size();
 }
 
-static size_t count_nodes(const std::shared_ptr<PureState> &) { return 1; }
-static size_t count_nodes(const std::shared_ptr<ProductState> &state) {
-  size_t ret = 1;
-  for (const auto &s : state->states) {
-    ret += CountNodes(s);
-  }
-  return ret;
-}
 size_t CountNodes(const std::shared_ptr<SumState> &state) {
-  size_t ret = 1;
-  for (const auto &s : state->states) {
-    ret += std::visit([](const auto &e) { return count_nodes(e); }, s);
-  }
-  return ret;
+  size_t total = 0;
+  Visitor visitor{[&](auto) { ++total; }, [&](auto) { ++total; },
+                  [&](auto) { ++total; }};
+  InvokeBottomUp(visitor, state);
+  return total;
 }
 
-using Callback = std::function<double(const std::vector<double> &)>;
-static double obj(const std::vector<double> &x, std::vector<double> &,
-                  void *data) {
-  Callback *f = static_cast<Callback *>(data);
-  double ret = (*f)(x);
-  return ret;
-}
-
-double OptimizeCoefficients(const PauliHamiltonian &H,
-                            std::shared_ptr<SumState> &root) {
-  size_t num_coeffs = CountCoefficients(root);
-  Callback e = [&](const std::vector<double> &x) -> double {
-    SetCoefficients(x, root);
-    double ret = ExpectedValue(H, root);
-    return ret;
-  };
-  std::vector<double> grad;
-  nlopt::opt opt(nlopt::LN_COBYLA, static_cast<unsigned int>(num_coeffs) * 2);
-  opt.set_min_objective(obj, static_cast<void *>(&e));
-  opt.set_xtol_rel(1e-4);
-  std::vector<double> x(num_coeffs * 2, 1.0);
-  double minf;
-  nlopt::result result = opt.optimize(x, minf);
-  if (result > 0) {
-    SetCoefficients(x, root);
-    Normalize(root);
-    return minf;
-  } else {
-    throw std::runtime_error("error during minimuzation step");
-  }
-}
-
-double OptimizeCoefficients_local(const PauliHamiltonian &H,
-                                  std::shared_ptr<SumState> &root,
-                                  std::shared_ptr<SumState> &state) {
-  size_t num_coeffs = state->coeffs.size();
-  Callback e = [&](const std::vector<double> &x) -> double {
-    SetCoefficients_shallow(x, state);
-    double ret = ExpectedValue(H, root);
-    return ret;
-  };
-  std::vector<double> grad;
-  nlopt::opt opt(nlopt::LN_COBYLA, static_cast<unsigned int>(num_coeffs) * 2);
-  opt.set_min_objective(obj, static_cast<void *>(&e));
-  opt.set_xtol_rel(1e-4);
-  std::vector<double> x(num_coeffs * 2, 1.0);
-  double minf;
-  nlopt::result result = opt.optimize(x, minf);
-  if (result > 0) {
-    SetCoefficients_shallow(x, state);
-    return minf;
-  } else {
-    throw std::runtime_error("error during minimuzation step");
-  }
-}
-
-static void prune(std::shared_ptr<PureState> &, double) { return; }
-static void prune(std::shared_ptr<ProductState> &state, double threshold) {
-  std::vector<std::shared_ptr<SumState>> new_states;
-  for (auto &s : state->states) {
-    Prune(s, threshold);
-    if (s->states.empty())
-      continue;
-    new_states.push_back(s);
-  }
-  state->states = new_states;
-}
-static bool prune_should_keep(std::shared_ptr<PureState>) { return true; }
-static bool prune_should_keep(std::shared_ptr<ProductState> p) {
-  return !p->states.empty();
-}
-static bool prune_should_keep(ptr_variant v) {
-  return std::visit([](auto p) { return prune_should_keep(p); }, v);
-}
-void Prune(std::shared_ptr<SumState> &root, double threshold) {
-  for (auto &p : root->states) {
-    std::visit([=](auto &s) { prune(s, threshold); }, p);
-  }
-  std::vector<complex> coeffs_new;
-  std::vector<ptr_variant> states_new;
+namespace {
+bool PruneNode(const std::shared_ptr<SumState> &root, double threshold,
+               std::unordered_map<const SumState *, bool> &memo) {
+  if (auto it = memo.find(root.get()); it != memo.end())
+    return it->second;
+  std::vector<complex> coeffs;
+  std::vector<ptr_variant> states;
   for (size_t i = 0; i < root->coeffs.size(); ++i) {
-    double re = root->coeffs[i].real();
-    double im = root->coeffs[i].imag();
-    double mag = (re * re + im * std::conj(im)).real();
-
-    if (std::sqrt(mag) >= threshold && prune_should_keep(root->states[i])) {
-      coeffs_new.push_back(root->coeffs[i]);
-      states_new.push_back(root->states[i]);
-    }
+    if (root->coeffs[i] == 0. || std::abs(root->coeffs[i]) < threshold)
+      continue;
+    const auto &node = root->states[i];
+    if (auto *prod = std::get_if<std::shared_ptr<ProductState>>(&node);
+        prod && std::ranges::any_of((*prod)->states, [&](const auto &factor) {
+          return !PruneNode(factor, threshold, memo);
+        }))
+      continue;
+    coeffs.push_back(root->coeffs[i]);
+    states.push_back(node);
   }
-  root->coeffs = coeffs_new;
-  root->states = states_new;
+  const bool nonzero = !coeffs.empty();
+  if (!nonzero) {
+    coeffs.push_back(0.);
+    states.push_back(MakePure(root->space, QSpace{}));
+  }
+  root->coeffs = std::move(coeffs);
+  root->states = std::move(states);
+  memo.emplace(root.get(), nonzero);
+  return nonzero;
+}
+}
+
+void Prune(std::shared_ptr<SumState> &root, double threshold) {
+  if (!std::isfinite(threshold) || threshold < 0.)
+    throw std::invalid_argument("pruning threshold must be finite and nonnegative");
+  std::unordered_map<const SumState *, bool> memo;
+  PruneNode(root, threshold, memo);
 }
 
 void AddRandomTerm(std::shared_ptr<SumState> &root, std::mt19937 &gen) {
@@ -328,11 +251,12 @@ static void remove_singles_rec(std::shared_ptr<ProductState> &state) {
         // the coeff should get multiplied only onto one
         // of the sum
         // states (the first one)
-        for (auto &sum1 : sum_states | std::views::take(1)) {
-          for (auto &c : sum1->coeffs) {
+        for (const auto &sum1 : sum_states | std::views::take(1)) {
+          auto scaled = std::make_shared<SumState>(*sum1);
+          for (auto &c : scaled->coeffs) {
             c *= coeff;
           }
-          states_new.push_back(sum1);
+          states_new.push_back(std::move(scaled));
         }
         for (auto &sum1 : sum_states | std::views::drop(1)) {
           states_new.push_back(sum1);
@@ -356,15 +280,19 @@ void RemoveSingles(std::shared_ptr<SumState> &root) {
 
 void Normalize_slow(std::shared_ptr<SumState> &root) {
   auto self_inner = Inner_slow(root, root);
-  complex norm = std::sqrt(self_inner.real());
+  if (!(self_inner.real() > 0.) || !std::isfinite(self_inner.real()))
+    throw std::domain_error("normalization requires a finite, nonzero state norm");
+  auto norm = std::sqrt(self_inner.real());
   for (auto &coeff : root->coeffs) {
     coeff /= norm;
   }
 }
 
 void Normalize(std::shared_ptr<SumState> &root) {
-  auto self_inner = Inner(root, root);
-  complex norm = std::sqrt(self_inner[0].coeff.real());
+  auto squared_norm = Norm(root);
+  if (!(squared_norm > 0.) || !std::isfinite(squared_norm))
+    throw std::domain_error("normalization requires a finite, nonzero state norm");
+  auto norm = std::sqrt(squared_norm);
   for (auto &coeff : root->coeffs) {
     coeff /= norm;
   }
@@ -413,8 +341,8 @@ static ptr_variant simplify(std::shared_ptr<ProductState> &ptr) {
   QSpace space{0}, bits{0};
   std::vector<std::shared_ptr<SumState>> sums;
 
-  for (auto &sum : ptr->states) {
-    sum = simplify(sum); // Simplify child sums
+  for (auto sum : ptr->states) {
+    sum = simplify(sum);
 
     // Calls ExtractPure(const std::shared_ptr<SumState>&)
     if (auto pure_opt = ExtractPure(sum)) {
@@ -460,8 +388,10 @@ static std::shared_ptr<SumState> simplify(std::shared_ptr<SumState> &ptr) {
     }
   };
 
-  for (auto &&[coeff, var] : std::views::zip(ptr->coeffs, ptr->states)) {
-    var = simplify(var); // Simplify the variant
+  for (size_t i = 0; i < ptr->coeffs.size(); ++i) {
+    auto coeff = ptr->coeffs[i];
+    auto var = ptr->states[i];
+    var = simplify(var);
 
     // Strictly match what is actually inside ptr_variant
     std::visit(overloaded{[&](const std::shared_ptr<ProductState> &prod) {
@@ -495,45 +425,26 @@ void Simplify(ptr_variant &var) { var = simplify(var); }
 
 void Simplify(std::shared_ptr<SumState> &ptr) { ptr = simplify(ptr); }
 
-static std::optional<QSpace> bits_if_pure(std::shared_ptr<PureState> p) {
-  return p->bits;
-}
-static std::optional<QSpace> bits_if_pure(std::shared_ptr<ProductState> p);
-static std::optional<QSpace> bits_if_pure(ptr_variant var) {
-  return std::visit([](auto v) { return bits_if_pure(v); }, var);
-}
-static std::optional<QSpace> bits_if_pure(std::shared_ptr<ProductState> p) {
-  if (p->states.size() != 1)
-    return std::nullopt;
-  else if (p->states[0]->states.size() != 1)
-    return std::nullopt;
-  else
-    return bits_if_pure(p->states[0]->states[0]);
-}
 void SquashPures(std::shared_ptr<SumState> &root) {
-  auto sums = CollectSums(root);
-  for (auto sum : sums) {
-    std::unordered_map<QSpace, complex> pures;
-    std::vector<ptr_variant> states_new;
-    std::vector<complex> coeffs_new;
-    for (auto &&[c, var] : std::views::zip(sum->coeffs, sum->states)) {
-      auto bits = std::visit([](auto v) { return bits_if_pure(v); }, var);
-      if (bits) {
-        if (pures.contains(bits.value()))
-          pures[bits.value()] += c;
-        else
-          pures[bits.value()] = c;
+  for (auto &sum : CollectSums(root)) {
+    std::unordered_map<PureState, complex, PureStateHash> pures;
+    std::vector<ptr_variant> states;
+    std::vector<complex> coeffs;
+    for (const auto &[c, var] : std::views::zip(sum->coeffs, sum->states)) {
+      if (auto pure = ExtractPure(var)) {
+        auto [factor, scope, bits] = *pure;
+        pures[PureState{scope, bits}] += c * factor;
       } else {
-        coeffs_new.push_back(c);
-        states_new.push_back(var);
+        states.push_back(var);
+        coeffs.push_back(c);
       }
     }
-    for (auto [bits, c] : pures) {
-      coeffs_new.push_back(c);
-      states_new.push_back(MakePure(sum->space, bits));
+    for (const auto &[pure, coeff] : pures) {
+      states.push_back(MakePure(pure.space, pure.bits));
+      coeffs.push_back(coeff);
     }
-    sum->coeffs = coeffs_new;
-    sum->states = states_new;
+    sum->coeffs = std::move(coeffs);
+    sum->states = std::move(states);
   }
 }
 
@@ -551,62 +462,41 @@ static std::optional<pkb_result> get_pkb_if_pure(const KetBra &kb) {
 }
 
 SkewOperator CompressConstants(const SkewOperator &op) {
-  SkewOperator ret;
-  KetBra constants{
-      .coeff = 0.0, .ket = MakePure(0ull, 0ull), .bra = MakePure(0ull, 0ull)};
-  for (const auto &kb : op) {
-    auto pure_opt = get_pkb_if_pure(kb);
-    if (!pure_opt) {
-      ret.AddKetBra(kb);
-      continue;
-    }
-    auto &[coeff, kspace, kbits, bspace, bbits] = pure_opt.value();
-    if (kspace.any() || bspace.any()) {
-      ret.AddKetBra(kb);
-      continue;
-    }
-    constants.coeff += coeff;
-  }
-  ret.AddKetBra(constants);
-  return ret;
+  return Simplify(op);
 }
 
 SkewOperator Simplify(const SkewOperator &op) {
-  SkewOperator ret;
+  if (!op.HasScopes())
+    return {};
+  SkewOperator ret(op.GetKetSpace(), op.GetBraSpace());
   std::unordered_map<PureKB, complex, KBTupleHash> pures;
-  for (const auto &kb : op) {
-    auto pure_opt = get_pkb_if_pure(kb);
-    if (pure_opt) {
-      auto &[coeff, kspace, kbits, bspace, bbits] = pure_opt.value();
-      PureKB pkb{kspace, kbits, bspace, bbits};
-      auto [iterator, inserted] = pures.insert({pkb, coeff});
-      if (!inserted) {
-        iterator->second += coeff;
-      }
-    } else {
-      ret.AddKetBra(kb);
-    }
-  }
-  for (const auto &[pkb, coeff] : pures) {
-    auto &[kspace, kbits, bspace, bbits] = pkb;
-    auto ket = MakePure(kspace, kbits);
-    auto bra = MakePure(bspace, bbits);
-    KetBra kb{.coeff = coeff, .ket = ket, .bra = bra};
-    ret.AddKetBra(kb);
-  }
-  for (auto &[coeff, ket, bra] : ret) {
+  for (auto [coeff, ket, bra] : op) {
+    if (coeff == 0.)
+      continue;
     Simplify(ket);
-    if (auto pket = ExtractPure(ket)) {
-      auto [c, space, bits] = *pket;
+    Simplify(bra);
+    if (auto pure = ExtractPure(ket)) {
+      auto [c, space, bits] = *pure;
       coeff *= c;
       ket = MakePure(space, bits);
     }
-    Simplify(bra);
-    if (auto pbra = ExtractPure(bra)) {
-      auto [c, space, bits] = *pbra;
+    if (auto pure = ExtractPure(bra)) {
+      auto [c, space, bits] = *pure;
       coeff *= std::conj(c);
       bra = MakePure(space, bits);
     }
+    KetBra term{coeff, ket, bra};
+    if (auto pure = get_pkb_if_pure(term)) {
+      auto [c, kspace, kbits, bspace, bbits] = *pure;
+      pures[PureKB{kspace, kbits, bspace, bbits}] += c;
+    } else if (coeff != 0.)
+      ret.AddKetBra(std::move(term));
+  }
+  for (const auto &[key, coeff] : pures) {
+    if (coeff == 0.)
+      continue;
+    auto &[kspace, kbits, bspace, bbits] = key;
+    ret.AddKetBra({coeff, MakePure(kspace, kbits), MakePure(bspace, bbits)});
   }
   return ret;
 }
