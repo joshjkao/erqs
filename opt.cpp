@@ -92,10 +92,10 @@ int main(int argc, char **argv) {
 
   auto save_to_file = [&](size_t last_index) -> void {
     std::ofstream ofile(out_file);
-    ofile << "energy,memory,free_energy,update_time_ms\n";
+    ofile << "update,energy,memory,free_energy,update_time_ms\n";
     for (size_t i = 0; i <= last_index; ++i) {
-      ofile << energies[i] << "," << n_nodes[i] << "," << free_energy[i] << ","
-            << update_time_ms[i] << "\n";
+      ofile << i << "," << energies[i] << "," << n_nodes[i] << ","
+            << free_energy[i] << "," << update_time_ms[i] << "\n";
     }
     ofile.close();
   };
@@ -171,4 +171,7 @@ int main(int argc, char **argv) {
   save_to_file(num_updates - 1);
 
   std::cout << "final minimum energy: " << minf_local << "\n";
+
+  std::cout << "final state:\n";
+  Print(root);
 }
