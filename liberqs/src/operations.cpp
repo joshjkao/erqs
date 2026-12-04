@@ -108,7 +108,7 @@ std::shared_ptr<SumState> Tensor(const std::shared_ptr<SumState> &p1,
 }
 std::shared_ptr<SumState> Operate(const PauliOperator &pauli,
                                   const std::shared_ptr<SumState> &state) {
-  erqs::CheckHamiltonian(PauliHamiltonian{{1.}, {pauli}}, state->space);
+  erqs::CheckHamiltonian(PauliHamiltonian{{1.}, {pauli}, state->space}, state->space);
   auto ret = Clone(state);
   std::unordered_map<const PureState *, complex> phase;
   const complex phases[] = {1., complex{0., 1.}, -1., complex{0., -1.}};

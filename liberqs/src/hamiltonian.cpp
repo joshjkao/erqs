@@ -1,8 +1,8 @@
 #include "hamiltonian.hpp"
 #include "validation.hpp"
+#include <fstream>
 #include <iostream>
 #include <ranges>
-#include <fstream>
 
 PauliHamiltonian ReadFromFile(const std::string &filename) {
   std::ifstream file(filename);
@@ -14,7 +14,6 @@ PauliHamiltonian ReadFromFile(const std::string &filename) {
   std::string line;
 
   while (std::getline(file, line)) {
-    // Skip empty lines
     if (line.empty())
       continue;
 
@@ -27,27 +26,32 @@ PauliHamiltonian ReadFromFile(const std::string &filename) {
     size_t qubit;
     char pauli;
 
-    // Read pairs of (qubit_index, pauli_gate)
     while (ss >> qubit >> pauli) {
-      // Note: If BitString uses 0-based indexing and your input
-      // file is 1-based, replace `qubit` with `qubit - 1`.
+      if (qubit == 0 || qubit > NQUBITS) {
+        throw std::out_of_range("Qubit index out of bounds: " +
+                                std::to_string(qubit));
+      }
+
+      size_t idx = qubit - 1;
       switch (pauli) {
       case 'X':
       case 'x':
-        op.x.set(qubit - 1);
+        op.x.set(idx);
         break;
       case 'Y':
       case 'y':
-        op.y.set(qubit - 1);
+        op.y.set(idx);
         break;
       case 'Z':
       case 'z':
-        op.z.set(qubit - 1);
+        op.z.set(idx);
         break;
       default:
         break;
       }
     }
+
+    hamiltonian.active_qubits |= (op.x | op.y | op.z);
 
     hamiltonian.coeffs.push_back(coeff);
     hamiltonian.operators.push_back(op);
@@ -78,7 +82,7 @@ PauliHamiltonian RandomHamiltonian(size_t n_terms, QSpace space,
     ops.emplace_back(x, y, z);
   }
 
-  PauliHamiltonian H{coeffs, ops};
+  PauliHamiltonian H{coeffs, ops, space};
   if (!Validate(H, CHECK_ALL)) {
     throw std::runtime_error("invalid hamiltonian");
   }

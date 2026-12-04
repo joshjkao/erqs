@@ -63,18 +63,17 @@ int main(int argc, char **argv) {
   std::random_device rd;
   auto seed = rd();
   std::mt19937 gen{seed};
-  // auto root = ZeroOneTensor(ONES);
-  auto root = RandomSumState(3, 2, 2, ONES, gen);
+
+  PauliHamiltonian H = ReadFromFile(h_file);
+  std::cout << "using hamiltonian:\n";
+  Print(H);
+
+  auto root = RandomSumState(3, 2, 2, H.active_qubits, gen);
 
   Simplify(root);
   Validate(root, CHECK_ALL);
 
   Print(root);
-  std::cout << std::endl;
-
-  PauliHamiltonian H = ReadFromFile(h_file);
-
-  Print(H);
 
   auto cost_function = [](std::shared_ptr<SumState> state, double energy,
                           double lambda_) -> double {

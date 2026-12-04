@@ -412,7 +412,7 @@ double Norm(const std::shared_ptr<SumState> &state) {
 
 double ExpectedValue(const PauliOperator &op,
                      const std::shared_ptr<SumState> &state) {
-  return ExpectedValue(PauliHamiltonian{{1.}, {op}}, state);
+  return ExpectedValue(PauliHamiltonian{{1.}, {op}, state->space}, state);
 }
 
 double ExpectedValue(const PauliHamiltonian &h,

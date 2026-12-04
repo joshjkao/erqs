@@ -14,6 +14,7 @@ struct PauliOperator {
 struct PauliHamiltonian {
   std::vector<double> coeffs;
   std::vector<PauliOperator> operators;
+  QSpace active_qubits; // 1 = qubit is acted on by at least one term
 };
 
 PauliHamiltonian ReadFromFile(const std::string &filename);
