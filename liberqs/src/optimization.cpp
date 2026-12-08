@@ -1,21 +1,23 @@
 #include "optimization.hpp"
 #include "operations.hpp"
 #include "quantumstate.hpp"
-#include <cmath>
 #include <algorithm>
-#include <unordered_set>
+#include <cmath>
 #include <cstddef>
 #include <memory>
 #include <optional>
 #include <ranges>
 #include <stdexcept>
 #include <unordered_map>
+#include <unordered_set>
 #include <variant>
 
 namespace {
-std::vector<complex> InterleavedCoefficients(const std::vector<double> &coeffs) {
+std::vector<complex>
+InterleavedCoefficients(const std::vector<double> &coeffs) {
   if (coeffs.size() % 2 != 0)
-    throw std::invalid_argument("complex coefficients require real/imaginary pairs");
+    throw std::invalid_argument(
+        "complex coefficients require real/imaginary pairs");
   std::vector<complex> result;
   result.reserve(coeffs.size() / 2);
   for (size_t i = 0; i < coeffs.size(); i += 2)
@@ -35,7 +37,7 @@ void CoefficientNodes(const std::shared_ptr<SumState> &state,
       for (const auto &factor : (*prod)->states)
         CoefficientNodes(factor, nodes, seen);
 }
-}
+} // namespace
 
 void SetCoefficients(const std::vector<complex> &coeffs,
                      std::shared_ptr<SumState> &state) {
@@ -88,6 +90,40 @@ size_t CountNodes(const std::shared_ptr<SumState> &state) {
   return total;
 }
 
+size_t MaxDepth(const std::shared_ptr<SumState> &state) {
+  if (!state) {
+    return 0;
+  }
+
+  size_t max_child_depth = 0;
+
+  for (const auto &child_variant : state->states) {
+    size_t child_depth = std::visit(
+        [](const auto &ptr) -> size_t {
+          using T = std::decay_t<decltype(ptr)>;
+
+          if constexpr (std::is_same_v<T, std::shared_ptr<PureState>>) {
+            return 0; // Leaf node
+          } else if constexpr (std::is_same_v<T,
+                                              std::shared_ptr<ProductState>>) {
+            if (!ptr) {
+              return 0;
+            }
+            size_t prod_max = 0;
+            for (const auto &sub_sum : ptr->states) {
+              prod_max = std::max(prod_max, MaxDepth(sub_sum));
+            }
+            return 1 + prod_max;
+          }
+        },
+        child_variant);
+
+    max_child_depth = std::max(max_child_depth, child_depth);
+  }
+
+  return 1 + max_child_depth;
+}
+
 namespace {
 bool PruneNode(const std::shared_ptr<SumState> &root, double threshold,
                std::unordered_map<const SumState *, bool> &memo) {
@@ -117,11 +153,12 @@ bool PruneNode(const std::shared_ptr<SumState> &root, double threshold,
   memo.emplace(root.get(), nonzero);
   return nonzero;
 }
-}
+} // namespace
 
 void Prune(std::shared_ptr<SumState> &root, double threshold) {
   if (!std::isfinite(threshold) || threshold < 0.)
-    throw std::invalid_argument("pruning threshold must be finite and nonnegative");
+    throw std::invalid_argument(
+        "pruning threshold must be finite and nonnegative");
   std::unordered_map<const SumState *, bool> memo;
   PruneNode(root, threshold, memo);
 }
@@ -133,26 +170,30 @@ void AddRandomTerm(std::shared_ptr<SumState> &root, std::mt19937 &gen) {
   state->states.push_back(rand_state);
 }
 
-void AddRandomTerm(std::shared_ptr<SumState> &root, size_t max_depth, std::mt19937 &gen) {
+void AddRandomTerm(std::shared_ptr<SumState> &root, size_t max_depth,
+                   std::mt19937 &gen) {
   std::shared_ptr<SumState> state = PickRandomSum(root, gen);
   std::uniform_int_distribution<size_t> dist(1uz, max_depth);
   // size_t depth = dist(gen);
   size_t n_terms = dist(gen);
   size_t n_factors = dist(gen);
-  ptr_variant rand_state = RandomProductState(3, n_terms, n_factors, state->space, gen);
+  ptr_variant rand_state =
+      RandomProductState(3, n_terms, n_factors, state->space, gen);
   state->coeffs.push_back({1.0, 0.0});
   state->states.push_back(rand_state);
 }
 
 void RemoveRandomTerm(std::shared_ptr<SumState> &root, std::mt19937 &gen) {
   std::shared_ptr<SumState> state = PickRandomSum(root, gen);
-  if (state->coeffs.size() == 1) return;
+  if (state->coeffs.size() == 1)
+    return;
   std::vector<complex> new_coeffs;
   std::vector<ptr_variant> new_states;
   std::uniform_int_distribution<size_t> dist(0, state->coeffs.size() - 1uz);
   size_t ind_remove = dist(gen);
   for (size_t i = 0; i < state->coeffs.size(); ++i) {
-    if (i == ind_remove) continue;
+    if (i == ind_remove)
+      continue;
     new_coeffs.push_back(state->coeffs[i]);
     new_states.push_back(state->states[i]);
   }
@@ -281,7 +322,8 @@ void RemoveSingles(std::shared_ptr<SumState> &root) {
 void Normalize_slow(std::shared_ptr<SumState> &root) {
   auto self_inner = Inner_slow(root, root);
   if (!(self_inner.real() > 0.) || !std::isfinite(self_inner.real()))
-    throw std::domain_error("normalization requires a finite, nonzero state norm");
+    throw std::domain_error(
+        "normalization requires a finite, nonzero state norm");
   auto norm = std::sqrt(self_inner.real());
   for (auto &coeff : root->coeffs) {
     coeff /= norm;
@@ -291,7 +333,8 @@ void Normalize_slow(std::shared_ptr<SumState> &root) {
 void Normalize(std::shared_ptr<SumState> &root) {
   auto squared_norm = Norm(root);
   if (!(squared_norm > 0.) || !std::isfinite(squared_norm))
-    throw std::domain_error("normalization requires a finite, nonzero state norm");
+    throw std::domain_error(
+        "normalization requires a finite, nonzero state norm");
   auto norm = std::sqrt(squared_norm);
   for (auto &coeff : root->coeffs) {
     coeff /= norm;
@@ -461,9 +504,7 @@ static std::optional<pkb_result> get_pkb_if_pure(const KetBra &kb) {
   return std::nullopt;
 }
 
-SkewOperator CompressConstants(const SkewOperator &op) {
-  return Simplify(op);
-}
+SkewOperator CompressConstants(const SkewOperator &op) { return Simplify(op); }
 
 SkewOperator Simplify(const SkewOperator &op) {
   if (!op.HasScopes())

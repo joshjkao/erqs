@@ -14,6 +14,7 @@ void SetCoefficients_shallow(const std::vector<double> &coeffs,
 size_t CountCoefficients(const std::shared_ptr<SumState> &state);
 size_t CountCoefficients_shallow(const std::shared_ptr<SumState> &state);
 size_t CountNodes(const std::shared_ptr<SumState> &root);
+size_t MaxDepth(const std::shared_ptr<SumState> &root);
 
 // ---- COEFFICIENT OPTIMIZATION ---- //
 double OptimizeCoefficients(const PauliHamiltonian &H,

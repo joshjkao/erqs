@@ -89,13 +89,15 @@ int main(int argc, char **argv) {
   std::vector<size_t> n_nodes(num_updates, 0);
   std::vector<double> free_energy(num_updates, 0);
   std::vector<long> update_time_ms(num_updates, 0);
+  std::vector<size_t> max_depths(num_updates, 0);
 
   auto save_to_file = [&](size_t last_index) -> void {
     std::ofstream ofile(out_file);
-    ofile << "update,energy,memory,free_energy,update_time_ms\n";
+    ofile << "update,energy,memory,free_energy,max_depth,update_time_ms\n";
     for (size_t i = 0; i <= last_index; ++i) {
       ofile << i << "," << energies[i] << "," << n_nodes[i] << ","
-            << free_energy[i] << "," << update_time_ms[i] << "\n";
+            << free_energy[i] << "," << max_depths[i] << ","
+            << update_time_ms[i] << "\n";
     }
     ofile.close();
   };
@@ -160,6 +162,7 @@ int main(int argc, char **argv) {
     energies[i] = minf_local;
     n_nodes[i] = CountNodes(root);
     free_energy[i] = current_cost;
+    max_depths[i] = MaxDepth(root);
     update_time_ms[i] = time;
 
     if (i > 0 && (i % save_every == 0)) {
