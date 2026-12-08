@@ -26,7 +26,7 @@ void random_update(std::shared_ptr<SumState> root, std::mt19937 &gen) {
   } else {
     // std::println("attempting to remove a random term");
     Normalize(root);
-    Prune(root, 1e-10);
+    Prune(root, 0.0);
     RemoveRandomTerm(root, gen);
     Normalize(root);
   }
@@ -121,15 +121,12 @@ int main(int argc, char **argv) {
     auto root_cpy = Clone(root);
     random_update(root_cpy, gen);
     Simplify(root_cpy);
-    // Validate(root_cpy, CHECK_ALL);
-    // Print(root_cpy);
 
     auto [time, new_minf_local] =
         time_in_ms([&]() { return OptimizeCoefficients(H, root_cpy); });
-    // double new_minf_local = OptimizeCoefficients(H, root_cpy);
-    // std::cout << "localized min " << new_minf_local << "\n";
 
     Normalize(root_cpy);
+    Prune(root, 0.0);
 
     // cost_function evaluates F = E + lambda * Memory(root_cpy)
     double new_cost = cost_function(root_cpy, new_minf_local, lambda);

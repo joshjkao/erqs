@@ -132,7 +132,7 @@ bool PruneNode(const std::shared_ptr<SumState> &root, double threshold,
   std::vector<complex> coeffs;
   std::vector<ptr_variant> states;
   for (size_t i = 0; i < root->coeffs.size(); ++i) {
-    if (root->coeffs[i] == 0. || std::abs(root->coeffs[i]) < threshold)
+    if (root->coeffs[i] == 0. || std::abs(root->coeffs[i]) <= threshold)
       continue;
     const auto &node = root->states[i];
     if (auto *prod = std::get_if<std::shared_ptr<ProductState>>(&node);
