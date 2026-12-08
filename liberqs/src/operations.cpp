@@ -1,4 +1,6 @@
 #include "operations.hpp"
+#include "contraction.hpp"
+#include <stdexcept>
 #include "optimization.hpp"
 #include "quantumstate.hpp"
 #include "skewoperator.hpp"
@@ -16,9 +18,7 @@ SkewOperator Inner(const std::shared_ptr<PureState> &p1,
     auto ket = MakePure(p2->space ^ shared, p2->bits & ~shared);
     return SkewOperator{{KetBra{1.0, ket, bra}}};
   } else {
-    auto bra = MakePure(QSpace{0}, QSpace{0});
-    auto ket = MakePure(QSpace{0}, QSpace{0});
-    return SkewOperator{{KetBra{0.0, ket, bra}}};
+    return SkewOperator(p2->space & ~shared, p1->space & ~shared);
   }
 }
 
@@ -26,56 +26,9 @@ SkewOperator Inner(const std::shared_ptr<ProductState> &p1,
                    const std::shared_ptr<ProductState> &p2) {
   if ((GetSpace(p1) & GetSpace(p2)).none())
     return SkewOperator{{KetBra{.coeff = 1.0, .ket = p2, .bra = p1}}};
-  QSpace shared_space = GetSpace(p1) & GetSpace(p2);
-  auto bra = MakePure(QSpace{0}, QSpace{0});
-  auto ket = MakePure(QSpace{0}, QSpace{0});
-  SkewOperator ret{{KetBra{1.0, ket, bra}}};
-  std::vector<std::shared_ptr<SumState>> unused_kets;
-  std::vector<std::shared_ptr<SumState>> unused_bras;
-  std::vector<SkewOperator> bra_pool;
-  std::vector<SkewOperator> ket_pool;
-  for (const auto &bra_sum : p1->states) {
-    if ((bra_sum->space & p2->space).none()) {
-      unused_bras.push_back(bra_sum);
-      continue;
-    }
-    SkewOperator this_bra = FromBra(bra_sum);
-    bra_pool.push_back(this_bra);
-  }
-  for (const auto &ket_sum : p2->states) {
-    if ((ket_sum->space & p1->space).none()) {
-      unused_kets.push_back(ket_sum);
-      continue;
-    }
-    SkewOperator this_ket = FromKet(ket_sum);
-    ket_pool.push_back(this_ket);
-  }
-  while (!bra_pool.empty() || !ket_pool.empty()) {
-    if (ket_pool.empty()) {
-      ret = Multiply(bra_pool.back(), ret);
-      ret = Simplify(ret);
-      bra_pool.pop_back();
-    } else {
-      ret = Multiply(ret, ket_pool.back());
-      ret = Simplify(ret);
-      ket_pool.pop_back();
-    }
-  }
-  if (!unused_bras.empty()) {
-    auto unused_bras_p = MakeProduct(unused_bras);
-    auto unused_bras_op = FromBra(unused_bras_p);
-    ret = Multiply(unused_bras_op, ret);
-    ret = Simplify(ret);
-  }
-  if (!unused_kets.empty()) {
-    auto unused_kets_p = MakeProduct(unused_kets);
-    auto unused_kets_op = FromKet(unused_kets_p);
-    ret = Multiply(ret, unused_kets_op);
-    ret = Simplify(ret);
-  }
-  assert((shared_space & ret.GetBraSpace()).none());
-  assert((shared_space & ret.GetKetSpace()).none());
-  return ret;
+  if (p1->space == p2->space)
+    return ScalarMap(erqs::Contraction{}.Apply(p1.get(), p2.get()));
+  return erqs::PartialProducts(*p1, *p2);
 }
 
 SkewOperator Inner(const std::shared_ptr<ProductState> &p1,
@@ -95,7 +48,9 @@ SkewOperator Inner(const ptr_variant &p1, const ptr_variant &p2) {
 }
 SkewOperator Inner(const std::shared_ptr<SumState> &p1,
                    const std::shared_ptr<SumState> &p2) {
-  SkewOperator ret;
+  if (p1->space == p2->space)
+    return ScalarMap(Overlap(p1, p2));
+  SkewOperator ret(p2->space & ~p1->space, p1->space & ~p2->space);
   for (auto &&[c1, s1] : std::views::zip(p1->coeffs, p1->states)) {
     for (auto &&[c2, s2] : std::views::zip(p2->coeffs, p2->states)) {
       SkewOperator term = Inner(s1, s2);
@@ -109,7 +64,8 @@ SkewOperator Inner(const std::shared_ptr<SumState> &p1,
 
 static ptr_variant tensor(const std::shared_ptr<PureState> &p1,
                           const std::shared_ptr<PureState> &p2) {
-  assert((p1->space & p2->space).none());
+  if ((p1->space & p2->space).any())
+    throw std::invalid_argument("tensor factors must have disjoint scopes");
   return MakePure(QSpace{p1->space | p2->space}, QSpace{p1->bits | p2->bits});
 }
 static ptr_variant tensor(const std::shared_ptr<PureState> &p1,
@@ -150,53 +106,33 @@ std::shared_ptr<SumState> Tensor(const std::shared_ptr<SumState> &p1,
   }
   return MakeSum(coeffs, states);
 }
-static complex operate(const PauliOperator &pauli,
-                       std::shared_ptr<PureState> &state) {
-  // flip x bits
-  state->bits ^= ~BitString{0} & pauli.x & state->space;
-
-  // count y overlapping bits to calculate phase
-  // then flip y bits
-  BitString zero_where_y = pauli.y & state->space & ~state->bits;
-  auto num_zero_y = zero_where_y.count();
-  BitString one_where_y = pauli.y & state->space & state->bits;
-  auto num_one_y = one_where_y.count();
-  state->bits ^= ~BitString{0} & pauli.y & state->space;
-
-  // count z overlapping bits with one
-  BitString one_where_z = pauli.z & state->space & state->bits;
-  auto num_one_z = one_where_z.count();
-
-  return std::pow(complex{0., 1.}, num_zero_y) *
-         std::pow(complex{0., -1.}, num_one_y) *
-         std::pow(complex{-1., 0.}, num_one_z);
-}
-static complex operate(const PauliOperator &pauli,
-                       std::shared_ptr<SumState> &state);
-static complex operate(const PauliOperator &pauli,
-                       std::shared_ptr<ProductState> &state) {
-  for (auto &p : state->states) {
-    operate(pauli, p);
-  }
-  return 1.;
-}
-static complex operate(const PauliOperator &pauli,
-                       std::shared_ptr<SumState> &state) {
-  for (auto &&[c, s] : std::views::zip(state->coeffs, state->states)) {
-    c *= std::visit([&](auto &p) { return operate(pauli, p); }, s);
-  }
-  return 1.;
-}
 std::shared_ptr<SumState> Operate(const PauliOperator &pauli,
                                   const std::shared_ptr<SumState> &state) {
-  std::shared_ptr<SumState> ret = Clone(state);
-  operate(pauli, ret);
+  erqs::CheckHamiltonian(PauliHamiltonian{{1.}, {pauli}, state->space}, state->space);
+  auto ret = Clone(state);
+  std::unordered_map<const PureState *, complex> phase;
+  const complex phases[] = {1., complex{0., 1.}, -1., complex{0., -1.}};
+  Visitor visitor{
+      [&](auto sum) {
+        for (size_t i = 0; i < sum->states.size(); ++i)
+          if (const auto *pure = std::get_if<std::shared_ptr<PureState>>(&sum->states[i]))
+            sum->coeffs[i] *= phase.at(pure->get());
+      },
+      [](auto) {},
+      [&](auto pure) {
+        auto op = erqs::Restrict(pauli, pure->space);
+        auto exponent = (op.y.count() + 2 * ((op.y | op.z) & pure->bits).count()) % 4;
+        phase.emplace(pure.get(), phases[exponent]);
+        pure->bits ^= op.x | op.y;
+      }};
+  InvokeBottomUp(visitor, ret);
   return ret;
 }
 std::shared_ptr<SumState> Operate(const PauliHamiltonian &h,
                                   const std::shared_ptr<SumState> &state) {
+  erqs::CheckHamiltonian(h, state->space);
   if (h.operators.empty())
-    return Clone(state);
+    return MakeSum({0.}, {MakePure(state->space, QSpace{})});
   auto ret = Operate(h.operators[0], state);
   for (auto &c : ret->coeffs)
     c *= h.coeffs[0];
@@ -210,80 +146,7 @@ std::shared_ptr<SumState> Operate(const PauliHamiltonian &h,
   }
   return ret;
 }
-double Norm(const std::shared_ptr<SumState> &state) {
-  SkewOperator inner = Inner(state, state);
-  assert(inner.size() == 1);
-  assert(GetSpace(inner[0].bra) == QSpace{0});
-  assert(GetSpace(inner[0].ket) == QSpace{0});
-  assert(inner[0].coeff.imag() <= 1e-6);
-  return inner[0].coeff.real();
-}
-
-double ExpectedValue(const PauliOperator &pauli,
-                     const std::shared_ptr<SumState> &state) {
-  auto ket = Operate(pauli, state);
-  SkewOperator inner = Inner(state, ket);
-  assert(inner.size() == 1);
-  assert(GetSpace(inner[0].bra) == QSpace{0});
-  assert(GetSpace(inner[0].ket) == QSpace{0});
-  return inner[0].coeff.real();
-}
-double ExpectedValue(const PauliHamiltonian &h,
-                     const std::shared_ptr<SumState> &state) {
-  auto ket = Operate(h, state);
-  SkewOperator inner = Inner(state, ket);
-  double self_inner = Norm(state);
-  assert(inner.size() == 1 || inner.empty());
-  if (inner.empty())
-    return 0.0;
-  assert(GetSpace(inner[0].bra) == QSpace{0});
-  assert(GetSpace(inner[0].ket) == QSpace{0});
-  assert(inner[0].coeff.imag() <= 1e-6);
-  assert(self_inner != 0.0);
-  return inner[0].coeff.real() / self_inner;
-}
-
 double ExpectedValue_slow(const PauliHamiltonian &h,
                           const std::shared_ptr<SumState> &state) {
-
-  auto clone = Clone(state);
-  Flatten(clone);
-
-  std::unordered_map<PureState, complex, PureStateHash> conjugated_coeffs;
-
-  double norm_sq{0.0};
-  for (const auto &coeff : clone->coeffs) {
-    // this is fine because Flatten combines redundant pure states
-    norm_sq += (std::conj(coeff) * coeff).real();
-  }
-
-  for (const auto &&[coeff, var] :
-       std::views::zip(clone->coeffs, clone->states)) {
-    assert(std::holds_alternative<std::shared_ptr<PureState>>(var));
-    auto pure = std::get<std::shared_ptr<PureState>>(var);
-    for (const auto &&[h_coeff, op] : std::views::zip(h.coeffs, h.operators)) {
-      BitString y_mask = op.y & pure->bits;
-      BitString not_y_mask = op.y & ~pure->bits;
-      BitString z_mask = op.z & pure->bits;
-      BitString flip_mask = op.x | op.y;
-      BitString new_bits = pure->bits ^ flip_mask;
-      int k =
-          (2 * z_mask.count() + 1 * not_y_mask.count() + 3 * y_mask.count()) %
-          4;
-      static const complex phases[] = {{1, 0}, {0, 1}, {-1, 0}, {0, -1}};
-      complex phase = phases[k];
-      complex new_coeff = coeff * h_coeff * phase;
-      conjugated_coeffs[PureState{pure->space, new_bits}] += new_coeff;
-    }
-  }
-  complex accumulator{0.0};
-  for (const auto &&[coeff, var] :
-       std::views::zip(clone->coeffs, clone->states)) {
-    auto pure = std::get<std::shared_ptr<PureState>>(var);
-    auto it = conjugated_coeffs.find(*pure);
-    if (it == conjugated_coeffs.end())
-      continue;
-    accumulator += std::conj(coeff) * it->second;
-  }
-  return accumulator.real() / norm_sq;
+  return ExpectedValue_dense(h, state);
 }

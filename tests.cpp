@@ -318,16 +318,16 @@ TEST(Validate, Hamiltonian) {
   std::vector<double> coeffs{1, 2};
   std::vector<PauliOperator> ops{PauliOperator{
       .x = BitString{"0000"}, .y = BitString{"0000"}, .z = BitString{"0000"}}};
-  PauliHamiltonian h1{coeffs, ops};
+  PauliHamiltonian h1{coeffs, ops, ONES};
   EXPECT_FALSE(Validate(h1, CHECK_ALL_QUIET));
   ops.push_back(PauliOperator{
       .x = BitString{"1111"}, .y = BitString{"1111"}, .z = BitString{"1111"}});
-  PauliHamiltonian h2{coeffs, ops};
+  PauliHamiltonian h2{coeffs, ops, ONES};
   EXPECT_FALSE(Validate(h2, CHECK_ALL_QUIET));
   ops.pop_back();
   ops.push_back(PauliOperator{
       .x = BitString{"0000"}, .y = BitString{"0001"}, .z = BitString{"1110"}});
-  PauliHamiltonian h3{coeffs, ops};
+  PauliHamiltonian h3{coeffs, ops, ONES};
   EXPECT_TRUE(Validate(h3, CHECK_ALL));
 }
 

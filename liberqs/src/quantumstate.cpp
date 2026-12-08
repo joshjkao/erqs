@@ -4,7 +4,6 @@
 #include <functional>
 #include <iostream>
 #include <memory>
-#include <nlopt.hpp>
 #include <random>
 #include <ranges>
 #include <spanstream>
@@ -13,6 +12,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <variant>
 
 std::shared_ptr<SumState> MakeSum(const std::vector<complex> &coeffs,
@@ -22,18 +22,10 @@ std::shared_ptr<SumState> MakeSum(const std::vector<complex> &coeffs,
   } else if (coeffs.empty()) {
     throw std::runtime_error("make sum cannot be called on an empty vector");
   }
-  QSpace this_space{0};
-  for (auto &state : states) {
-    QSpace next_space =
-        std::visit([](const auto &e) { return GetSpace(e); }, state);
-    if (!this_space.any()) {
-      this_space = next_space;
-    } else {
-      if (this_space != next_space) {
-        throw std::runtime_error("sum states must be on same subspace");
-      }
-    }
-  }
+  QSpace this_space = GetSpace(states.front());
+  for (const auto &state : states)
+    if (GetSpace(state) != this_space)
+      throw std::runtime_error("sum states must be on same subspace");
   return std::make_shared<SumState>(this_space, coeffs, states);
 }
 
@@ -55,27 +47,44 @@ MakeProduct(const std::vector<std::shared_ptr<SumState>> &states) {
   return std::make_shared<ProductState>(this_space, states);
 }
 
-static ptr_variant rclone(const std::shared_ptr<PureState> &pure) {
-  return std::make_shared<PureState>(*pure);
-}
-static std::shared_ptr<SumState> rclone(const std::shared_ptr<SumState> &sum);
-static ptr_variant rclone(const std::shared_ptr<ProductState> &prod) {
-  std::vector<std::shared_ptr<SumState>> states;
-  for (const auto &state : prod->states) {
-    states.push_back(rclone(state));
+namespace {
+class CircuitClone {
+public:
+  std::shared_ptr<SumState> Copy(const std::shared_ptr<SumState> &sum) {
+    if (auto it = sums_.find(sum.get()); it != sums_.end())
+      return it->second;
+    auto copy = std::make_shared<SumState>(*sum);
+    for (auto &node : copy->states)
+      node = std::visit([&](const auto &p) -> ptr_variant { return Copy(p); }, node);
+    sums_.emplace(sum.get(), copy);
+    return copy;
   }
-  return std::make_shared<ProductState>(prod->space, states);
-}
-static std::shared_ptr<SumState> rclone(const std::shared_ptr<SumState> &sum) {
-  std::vector<ptr_variant> states;
-  for (const auto &state : sum->states) {
-    states.push_back(
-        std::visit([](const auto &e) { return rclone(e); }, state));
+
+  std::shared_ptr<PureState> Copy(const std::shared_ptr<PureState> &pure) {
+    if (auto it = pures_.find(pure.get()); it != pures_.end())
+      return it->second;
+    return pures_.emplace(pure.get(), std::make_shared<PureState>(*pure)).first->second;
   }
-  return std::make_shared<SumState>(sum->space, sum->coeffs, states);
+
+  std::shared_ptr<ProductState> Copy(const std::shared_ptr<ProductState> &prod) {
+    if (auto it = products_.find(prod.get()); it != products_.end())
+      return it->second;
+    auto copy = std::make_shared<ProductState>(*prod);
+    for (auto &factor : copy->states)
+      factor = Copy(factor);
+    products_.emplace(prod.get(), copy);
+    return copy;
+  }
+
+private:
+  std::unordered_map<const SumState *, std::shared_ptr<SumState>> sums_;
+  std::unordered_map<const PureState *, std::shared_ptr<PureState>> pures_;
+  std::unordered_map<const ProductState *, std::shared_ptr<ProductState>> products_;
+};
 }
+
 std::shared_ptr<SumState> Clone(const std::shared_ptr<SumState> &root) {
-  return rclone(root);
+  return CircuitClone{}.Copy(root);
 }
 
 static void skip_whitespace(std::string_view &sv) {
@@ -249,27 +258,17 @@ flatten_helper(std::shared_ptr<SumState> &sum_ptr) {
   return ret;
 }
 static std::vector<std::pair<complex, PureState>>
-flatten_prod_helper(std::shared_ptr<ProductState> &prod_ptr) {
-  if (prod_ptr->states.size() == 1) {
-    auto ret = flatten_helper(prod_ptr->states.back());
-    prod_ptr->states.pop_back();
-    return ret;
-  } else {
-    std::vector<std::pair<complex, PureState>> ret;
-    auto this_flat = flatten_helper(prod_ptr->states.back());
-    prod_ptr->states.pop_back();
-    auto next_flat = flatten_prod_helper(prod_ptr);
-    for (auto &[c1, s1] : this_flat) {
-      for (auto &[c2, s2] : next_flat) {
-        ret.push_back({c1 * c2, {s1.space | s2.space, s1.bits | s2.bits}});
-      }
-    }
-    return ret;
+flatten_helper(std::shared_ptr<ProductState> &prod) {
+  std::vector<std::pair<complex, PureState>> result{{1., PureState{}}};
+  for (auto &factor : prod->states) {
+    auto terms = flatten_helper(factor);
+    std::vector<std::pair<complex, PureState>> next;
+    for (const auto &[c1, s1] : result)
+      for (const auto &[c2, s2] : terms)
+        next.push_back({c1 * c2, {s1.space | s2.space, s1.bits | s2.bits}});
+    result = std::move(next);
   }
-}
-static std::vector<std::pair<complex, PureState>>
-flatten_helper(std::shared_ptr<ProductState> &prod_ptr) {
-  return flatten_prod_helper(prod_ptr);
+  return result;
 }
 void Flatten(std::shared_ptr<SumState> &root) {
   auto flat = flatten_helper(root);
@@ -289,8 +288,8 @@ void Flatten(std::shared_ptr<SumState> &root) {
 }
 
 complex Inner_slow(const ptr_variant &p1, const ptr_variant &p2) {
-  auto clone1 = std::visit([](auto &p) { return rclone(p); }, p1);
-  auto clone2 = std::visit([](auto &p) { return rclone(p); }, p2);
+  auto clone1 = p1;
+  auto clone2 = p2;
   auto flat1 = std::visit([](auto &p) { return flatten_helper(p); }, clone1);
   auto flat2 = std::visit([](auto &p) { return flatten_helper(p); }, clone2);
   complex ret = 0.0;
@@ -304,8 +303,8 @@ complex Inner_slow(const ptr_variant &p1, const ptr_variant &p2) {
 }
 complex Inner_slow(const std::shared_ptr<SumState> &p1,
                    const std::shared_ptr<SumState> &p2) {
-  auto clone1 = Clone(p1);
-  auto clone2 = Clone(p2);
+  auto clone1 = p1;
+  auto clone2 = p2;
   auto flat1 = flatten_helper(clone1);
   std::unordered_map<PureState, complex, PureStateHash> map1;
   for (const auto &[c, s] : flat1) {
@@ -347,7 +346,7 @@ static ptr_variant random_product(size_t max_depth, size_t n_terms,
     return MakePure(space, bits);
   } else {
     std::vector<std::shared_ptr<SumState>> states;
-    for (size_t i = 0; i < n_terms && space.any(); ++i) {
+    for (size_t i = 1; i < n_factors && space.any(); ++i) {
       QSpace new_space = random_bitset(gen);
       new_space &= space;
       if (new_space.none())
@@ -373,7 +372,8 @@ static std::shared_ptr<SumState> random_sum(size_t max_depth, size_t n_terms,
   }
   std::vector<ptr_variant> states{n_terms};
   for (auto &s : states) {
-    s = random_product(max_depth - 1, n_terms, n_factors, space, gen);
+    s = random_product(max_depth > 0 ? max_depth - 1 : 0,
+                       n_terms, n_factors, space, gen);
   }
   return MakeSum(coeffs, states);
 }
@@ -406,29 +406,40 @@ std::shared_ptr<SumState> ZeroOneTensor(QSpace space) {
   return MakeSum({1}, {prod});
 }
 
-// EXPERIMENTAL: arbitrary visitors
-static void recursive_invoke(Visitor &visitor,
-                             std::shared_ptr<ProductState> prod);
-static void recursive_invoke(Visitor &visitor, std::shared_ptr<PureState> pure);
-static void recursive_invoke(Visitor &visitor, std::shared_ptr<SumState> sum) {
-  for (auto var : sum->states) {
-    std::visit([&](auto p) { recursive_invoke(visitor, p); }, var);
+namespace {
+class BottomUp {
+public:
+  explicit BottomUp(Visitor &visitor) : visitor_(visitor) {}
+
+  void Visit(const std::shared_ptr<SumState> &sum) {
+    if (!seen_.insert(sum.get()).second)
+      return;
+    for (const auto &var : sum->states)
+      std::visit([&](const auto &p) { Visit(p); }, var);
+    visitor_.sum_visitor(sum);
   }
-  visitor.sum_visitor(sum);
-}
-static void recursive_invoke(Visitor &visitor,
-                             std::shared_ptr<ProductState> prod) {
-  for (auto sum : prod->states) {
-    recursive_invoke(visitor, sum);
+
+  void Visit(const std::shared_ptr<ProductState> &prod) {
+    if (!seen_.insert(prod.get()).second)
+      return;
+    for (const auto &sum : prod->states)
+      Visit(sum);
+    visitor_.prod_visitor(prod);
   }
-  visitor.prod_visitor(prod);
+
+  void Visit(const std::shared_ptr<PureState> &pure) {
+    if (seen_.insert(pure.get()).second)
+      visitor_.pure_visitor(pure);
+  }
+
+private:
+  Visitor &visitor_;
+  std::unordered_set<const void *> seen_;
+};
 }
-static void recursive_invoke(Visitor &visitor,
-                             std::shared_ptr<PureState> pure) {
-  visitor.pure_visitor(pure);
-}
+
 void InvokeBottomUp(Visitor &visitor, std::shared_ptr<SumState> root) {
-  recursive_invoke(visitor, root);
+  BottomUp(visitor).Visit(root);
 }
 static void invoke(Visitor &visitor, std::shared_ptr<SumState> state) {
   visitor.sum_visitor(state);

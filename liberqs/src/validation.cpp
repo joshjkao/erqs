@@ -53,7 +53,7 @@ bool Validate(const std::shared_ptr<ProductState> &prod,
       handle_error("product states holding a single sum state are redundant");
     }
   }
-  if (args.check_sum_subspaces) {
+  if (args.check_product_subspaces) {
     QSpace space{0};
     for (const auto &child : prod->states) {
       if ((space & child->space).any()) {

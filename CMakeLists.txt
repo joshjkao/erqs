@@ -59,27 +59,27 @@ target_link_libraries(randomtest_simplify PRIVATE erqs NLopt::nlopt cxxopts::cxx
 add_executable(randomtest_expectation randomtest_expectation.cpp)
 target_link_libraries(randomtest_expectation PRIVATE erqs NLopt::nlopt cxxopts::cxxopts)
 
+# executable for testing stuff
+add_executable(randomtest_policy randomtest_policy.cpp)
+target_link_libraries(randomtest_policy PRIVATE erqs NLopt::nlopt cxxopts::cxxopts OpenMP::OpenMP_CXX)
+
 
 # executable for testing stuff
 add_executable(randomtest_io randomtest_io.cpp)
 target_link_libraries(randomtest_io PRIVATE erqs NLopt::nlopt cxxopts::cxxopts)
 
+find_package(argparse REQUIRED)
 
 # executable for optimizing
 add_executable(opt opt.cpp)
-target_link_libraries(opt PRIVATE erqs NLopt::nlopt)
+target_link_libraries(opt PRIVATE erqs NLopt::nlopt argparse::argparse)
 
 # executable for optimizing
 add_executable(randomtest_dense_skew randomtest_dense_skew.cpp)
 target_link_libraries(randomtest_dense_skew PRIVATE erqs NLopt::nlopt cxxopts::cxxopts OpenMP::OpenMP_CXX)
 
 # tests
-FetchContent_Declare(
-    googletest
-    GIT_REPOSITORY https://github.com/google/googletest.git
-    GIT_TAG v1.17.0
-)
-FetchContent_MakeAvailable(googletest)
+find_package(GTest REQUIRED)
 add_executable(tests tests.cpp)
 target_link_libraries(tests PRIVATE GTest::gtest_main erqs NLopt::nlopt)
 include(GoogleTest)

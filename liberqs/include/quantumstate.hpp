@@ -124,7 +124,7 @@ struct Visitor {
   std::function<void(std::shared_ptr<ProductState>)> prod_visitor;
   std::function<void(std::shared_ptr<PureState>)> pure_visitor;
 };
-// invoke a function recursively to children first, then to self
+// Visit each stored DAG node once, after visiting its children.
 void InvokeBottomUp(Visitor &visitor, std::shared_ptr<SumState> root);
 // invoke a function on self first, then to children
 void InvokeTopDown(Visitor &visitor, std::shared_ptr<SumState> root);

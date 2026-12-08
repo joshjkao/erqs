@@ -42,6 +42,15 @@ std::shared_ptr<SumState> Operate(const PauliOperator &pauli,
                                   const std::shared_ptr<SumState> &state);
 std::shared_ptr<SumState> Operate(const PauliHamiltonian &h,
                                   const std::shared_ptr<SumState> &state);
+// Evaluation is read-only. Norm returns the squared norm.
+complex Amplitude(const std::shared_ptr<SumState> &state, BitString input);
+complex Overlap(const std::shared_ptr<SumState> &bra,
+                const std::shared_ptr<SumState> &ket);
+complex HamiltonianElement(const PauliHamiltonian &h,
+                           const std::shared_ptr<SumState> &bra,
+                           const std::shared_ptr<SumState> &ket);
+double ExpectedValue_dense(const PauliHamiltonian &h,
+                           const std::shared_ptr<SumState> &state);
 double Norm(const std::shared_ptr<SumState> &state);
 double ExpectedValue(const PauliOperator &pauli,
                      const std::shared_ptr<SumState> &state);
@@ -138,7 +147,7 @@ SkewOperator Inner(const ptr_variant &p1, const ptr_variant &p2,
 SkewOperator Inner(const std::shared_ptr<SumState> &p1,
                    const std::shared_ptr<SumState> &p2,
                    OrderPolicy auto policy) {
-  SkewOperator ret;
+  SkewOperator ret(p2->space & ~p1->space, p1->space & ~p2->space);
   for (auto &&[c1, s1] : std::views::zip(p1->coeffs, p1->states)) {
     for (auto &&[c2, s2] : std::views::zip(p2->coeffs, p2->states)) {
       SkewOperator term = Inner(s1, s2, policy);
