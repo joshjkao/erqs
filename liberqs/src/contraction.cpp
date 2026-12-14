@@ -410,6 +410,11 @@ double Norm(const std::shared_ptr<SumState> &state) {
   return Overlap(state, state).real();
 }
 
+bool HasFinitePositiveNorm(const std::shared_ptr<SumState> &state) {
+  const double squared_norm = Norm(state);
+  return std::isfinite(squared_norm) && squared_norm > 0.;
+}
+
 double ExpectedValue(const PauliOperator &op,
                      const std::shared_ptr<SumState> &state) {
   return ExpectedValue(PauliHamiltonian{{1.}, {op}, state->space}, state);

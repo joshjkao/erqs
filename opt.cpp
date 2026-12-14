@@ -28,7 +28,6 @@ void random_update(std::shared_ptr<SumState> root, std::mt19937 &gen) {
     Normalize(root);
     Prune(root, 1e-10);
     RemoveRandomTerm(root, gen);
-    Normalize(root);
   }
 }
 
@@ -120,6 +119,21 @@ int main(int argc, char **argv) {
 
     auto root_cpy = Clone(root);
     random_update(root_cpy, gen);
+    if (!HasFinitePositiveNorm(root_cpy)) {
+      // Reject mutations that annihilate the state before simplification or
+      // coefficient optimization attempts to normalize it.
+      energies[i] = minf_local;
+      n_nodes[i] = CountNodes(root);
+      free_energy[i] = current_cost;
+      max_depths[i] = MaxDepth(root);
+      update_time_ms[i] = 0;
+
+      if (i > 0 && (i % save_every == 0)) {
+        save_to_file(i);
+        std::cout << "finished update " << i << "\n";
+      }
+      continue;
+    }
     Simplify(root_cpy);
     // Validate(root_cpy, CHECK_ALL);
     // Print(root_cpy);

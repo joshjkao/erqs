@@ -1,7 +1,9 @@
+#include "operations.hpp"
 #include "optimization.hpp"
 #include "quantumstate.hpp"
 #include "validation.hpp"
 #include <gtest/gtest.h>
+#include <limits>
 #include <random>
 #include <stdexcept>
 
@@ -404,4 +406,21 @@ TEST(Inner, Slow) {
   auto sum3 = MakeSum({0.4, 10.1}, {pure1, pure1});
   auto sum4 = MakeSum({0.4, 10.1}, {pure1, pure1});
   EXPECT_EQ(Inner_slow(sum3, sum4).real(), (0.4 + 10.1) * (0.4 + 10.1));
+}
+
+TEST(Norm, HasFinitePositiveNorm) {
+  auto pure = MakePure("1111", "0101");
+
+  auto positive = MakeSum({complex{2.0, 1.0}}, {pure});
+  EXPECT_TRUE(HasFinitePositiveNorm(positive));
+
+  auto zero = MakeSum({complex{0.0}}, {pure});
+  EXPECT_FALSE(HasFinitePositiveNorm(zero));
+
+  auto cancellation = MakeSum({complex{1.0}, complex{-1.0}}, {pure, pure});
+  EXPECT_FALSE(HasFinitePositiveNorm(cancellation));
+
+  auto nonfinite = MakeSum(
+      {complex{std::numeric_limits<double>::infinity()}}, {pure});
+  EXPECT_FALSE(HasFinitePositiveNorm(nonfinite));
 }

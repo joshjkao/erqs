@@ -52,6 +52,8 @@ complex HamiltonianElement(const PauliHamiltonian &h,
 double ExpectedValue_dense(const PauliHamiltonian &h,
                            const std::shared_ptr<SumState> &state);
 double Norm(const std::shared_ptr<SumState> &state);
+// True when the state has a finite, strictly positive squared norm.
+bool HasFinitePositiveNorm(const std::shared_ptr<SumState> &state);
 double ExpectedValue(const PauliOperator &pauli,
                      const std::shared_ptr<SumState> &state);
 double ExpectedValue(const PauliHamiltonian &h,
