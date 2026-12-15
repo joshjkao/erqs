@@ -20,18 +20,18 @@ SWEEP_CONFIG = {
     "start_temps": [10.0],
     "lambdas": [0.1, 0.2, 0.4, 0.8, 1.6],
     "end_temps": [0.01],
-    "n_updates": 2000,
+    "n_updates": 5000,
     "save_every": 500,
-    "n_trials": 10,
+    "n_trials": 100,
 }
 
 SLURM_CONFIG = {
-    "job_name": "erqs_temp_sweep",
-    "partition": "albash",
+    "job_name": "erqs_temp_sweep_nocrash",
+    "partition": "main",
     "nodes": 1,
     "ntasks_per_node": 1,
     "exclusive": True,
-    "time": "4-00:00:00",
+    "time": "2-00:00:00",
     "venv_path": ".venv/bin/activate",
 }
 
