@@ -1,17 +1,14 @@
 #include "common.hpp"
+#include "cxxopts.hpp"
 #include "hamiltonian.hpp"
 #include "operations.hpp"
 #include "optimization.hpp"
 #include "quantumstate.hpp"
 #include "utility.hpp"
 #include "validation.hpp"
-#include "cxxopts.hpp"
-#include <array>
-#include <chrono>
 #include <fstream>
 #include <iostream>
 #include <memory>
-#include <print>
 #include <random>
 
 void random_update(std::shared_ptr<SumState> root, std::mt19937 &gen) {
@@ -33,20 +30,19 @@ void random_update(std::shared_ptr<SumState> root, std::mt19937 &gen) {
 
 int main(int argc, char **argv) {
   cxxopts::Options options("optimizer", "ERQS state optimizer");
-  options.add_options()
-      ("H,hamiltonian", "Hamiltonian input file",
-       cxxopts::value<std::string>())
-      ("U,updates", "Number of optimization updates",
-       cxxopts::value<size_t>())
-      ("L,lambda", "Memory penalty coefficient", cxxopts::value<double>())
-      ("S,start-temperature", "Starting Monte Carlo temperature",
-       cxxopts::value<double>())
-      ("E,end-temperature", "Ending Monte Carlo temperature",
-       cxxopts::value<double>())
-      ("O,output", "Output CSV file", cxxopts::value<std::string>()->default_value("out.csv"))
-      ("save-every", "Write output after this many updates",
-       cxxopts::value<size_t>()->default_value("100"))
-      ("h,help", "Print this help message");
+  options.add_options()("H,hamiltonian", "Hamiltonian input file",
+                        cxxopts::value<std::string>())(
+      "U,updates", "Number of optimization updates", cxxopts::value<size_t>())(
+      "L,lambda", "Memory penalty coefficient", cxxopts::value<double>())(
+      "S,start-temperature", "Starting Monte Carlo temperature",
+      cxxopts::value<double>())("E,end-temperature",
+                                "Ending Monte Carlo temperature",
+                                cxxopts::value<double>())(
+      "O,output", "Output CSV file",
+      cxxopts::value<std::string>()->default_value("out.csv"))(
+      "save-every", "Write output after this many updates",
+      cxxopts::value<size_t>()->default_value("100"))(
+      "h,help", "Print this help message");
 
   const auto result = options.parse(argc, argv);
   if (result.count("help")) {
