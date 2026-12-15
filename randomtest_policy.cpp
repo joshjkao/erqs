@@ -54,10 +54,10 @@ auto parse_skewop_ret(const SkewOperator &op)
 //   return Inner_slow(bra, ket);
 // };
 
-constexpr static auto inner_double =
+constexpr static auto inner_default =
     [](std::shared_ptr<SumState> bra,
        std::shared_ptr<SumState> ket) -> std::expected<complex, std::string> {
-  auto inner = Inner_double(bra, ket);
+  auto inner = Inner(bra, ket);
   return parse_skewop_ret(inner);
 };
 
@@ -158,7 +158,7 @@ struct InnerImpl {
       impl;
 };
 
-std::array<InnerImpl, 3> inner_impls{{{"doublecon", inner_double},
+std::array<InnerImpl, 3> inner_impls{{{"default", inner_default},
                                       {"random", inner_random},
                                       {"overlap", inner_overlap}}};
 

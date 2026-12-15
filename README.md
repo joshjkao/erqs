@@ -1,61 +1,129 @@
-# ERQS Public Repo
+# ERQS
 
-## Building 
+A C++23 library for quantum states represented as sums and products.
 
-From the root directory:
+## Requirements
+
+- CMake 3.31 or newer
+- A C++23 compiler
+- OpenMP, LAPACK, and NLopt
+- Network access on the first CMake configure to fetch cxxopts and, if not
+  installed, GoogleTest
+
+## Configure and build
+
+From the repository root, configure and build the default targets:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build
 ```
-cmake -DCMAKE_BUILD_TYPE=Release -B build
-cmake --build build -j<N_CPU>
+
+The default build includes the `erqs` library and the `main`, `benchmark`,
+`opt`, and `tests` executables. The randomtest and benchmark programs
+are excluded by default. To include them, enable `ERQS_BUILD_RANDOMTESTS`:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DERQS_BUILD_RANDOMTESTS=ON
+cmake --build build
 ```
 
-## Running
+## Run the programs
 
-The `main` executable is a demo and can be changed to whatever. Use it to test new features, debug, etc.
-```
+### Demo
+
+```sh
 ./build/main
 ```
 
-The `benchmark` executable constructs a random quantum state based on the command line parameters, simplifies it, normalizes it, and computes its inner product with itself.
-```
-./build/benchmark <MAX_DEPTH> <TERMS_PER_SUM> <FACTORS_PER_PRODUCT> <N_QUBITS>
+### Benchmark
+
+The benchmark accepts maximum tree depth, terms per sum, factors per product,
+number of qubits, and a Hamiltonian term count:
+
+```sh
+./build/benchmark 5 5 5 10 5
 ```
 
-Sample output:
-```
-{
-"max_depth": 5,
-"n_terms": 5,
-"n_factors": 5,
-"n_bits": 10,
-"n_nodes": 308,
-"c_time": 2666,
-"mem_max": 26712,
-"resulting_terms": 1,
-"inner": 0.889827
-}
+It prints JSON containing state size, timing, memory, and inner-product results.
+The Hamiltonian term count is currently reported in the output; the benchmark
+currently constructs its Hamiltonian with five terms.
+
+### Optimizer
+
+Use `--help` to see the options:
+
+```sh
+./build/opt --help
 ```
 
-## Python Directory
+The Hamiltonian, update count, lambda, and starting and ending temperatures are
+required. The output CSV defaults to `out.csv`, and the save interval defaults
+to 100 updates. For example:
 
-Construct the virtual environment with $uv$:
+```sh
+./build/opt \
+  --hamiltonian python/instances/cluster_chain_n4_e-4.0000.txt \
+  --updates 1000 \
+  --lambda 0.1 \
+  --start-temperature 10 \
+  --end-temperature 0.01 \
+  --output out.csv \
+  --save-every 100
 ```
-cd python
-uv sync
+
+Short aliases are available: `-H`, `-U`, `-L`, `-S`, `-E`, and `-O` for the
+Hamiltonian, updates, lambda, start temperature, end temperature, and output
+options respectively.
+
+### Randomized checks and experiments
+
+First configure with `-DERQS_BUILD_RANDOMTESTS=ON` and build. These programs
+take positional arguments:
+
+| Target | Arguments |
+| --- | --- |
+| `randomtest_inner` | `MAX_DEPTH TERMS_PER_SUM FACTORS_PER_PRODUCT` |
+| `randomtest_simplify` | `MAX_DEPTH TERMS_PER_SUM FACTORS_PER_PRODUCT` |
+| `randomtest_io` | `MAX_DEPTH TERMS_PER_SUM FACTORS_PER_PRODUCT` |
+| `randomtest_expectation` | `MAX_DEPTH TERMS_PER_SUM FACTORS_PER_PRODUCT H_TERMS` |
+| `randomtest_policy` | `MAX_DEPTH TERMS_PER_SUM FACTORS_PER_PRODUCT H_TERMS` |
+| `randomtest_dense_skew` | `MAX_DEPTH TERMS_PER_SUM FACTORS_PER_PRODUCT H_TERMS` |
+
+For example:
+
+```sh
+./build/randomtest_inner 2 2 2
+./build/randomtest_simplify 2 2 2
+./build/randomtest_io 2 2 2
+./build/randomtest_expectation 2 2 2 4
+./build/randomtest_policy 2 2 2 4
+./build/randomtest_dense_skew 2 2 2 4
 ```
 
-Open the `main.py` to see how the parameter sweep is defined. As is, `run_all()` will run a parameter sweep using one cpu. `run_all_parallel()` will run a parameter sweep using all available cpus.
+These are randomized experiments; their results can vary between runs.
 
-Either function will output a file $out.csv$ containing the results of each trial in the parameter sweep.
+## Tests
 
-Example usage (from the `python` directory)
+Build the `tests` target (included in the default build), then run the suite
+with CTest:
+
+```sh
+cmake --build build --target tests
+ctest --test-dir build --output-on-failure
 ```
-uv run main.py
-uv run python
-import pandas as pd
-import import seaborn as sns
-import matplotlib.pyplot as plt
 
-df = pd.read_csv("out.csv")
-sns.pointplot(data=df, x="n_nodes", y="c_time")
-plt.show()
+## Python sweep
+
+`python/temp_sweep.py` runs the parameter sweep. It requires Python packages
+`pandas`, `simple-slurm`, and `python-dotenv`. From the `python` directory,
+run it with one or more Hamiltonian files:
+
+```sh
+python3 temp_sweep.py --h-files instances/cluster_chain_n4_e-4.0000.txt
 ```
+
+Use `--help` for options, including worker count, manifest name, resume or
+restart behavior, and Slurm submission. The script writes its manifest and
+trial outputs under `SCRATCH_DIR` when that environment variable is set, or in
+the current directory otherwise.

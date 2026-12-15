@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 4.0)
+cmake_minimum_required(VERSION 3.31)
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -47,39 +47,46 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(cxxopts)
 
-# executable for testing stuff
-add_executable(randomtest_inner randomtest_inner.cpp)
-target_link_libraries(randomtest_inner PRIVATE erqs NLopt::nlopt cxxopts::cxxopts)
+option(ERQS_BUILD_RANDOMTESTS "Build randomized stress and benchmark executables" OFF)
+if(ERQS_BUILD_RANDOMTESTS)
+  add_executable(randomtest_inner randomtest_inner.cpp)
+  target_link_libraries(randomtest_inner PRIVATE erqs NLopt::nlopt cxxopts::cxxopts)
 
-# executable for testing stuff
-add_executable(randomtest_simplify randomtest_simplify.cpp)
-target_link_libraries(randomtest_simplify PRIVATE erqs NLopt::nlopt cxxopts::cxxopts)
+  add_executable(randomtest_simplify randomtest_simplify.cpp)
+  target_link_libraries(randomtest_simplify PRIVATE erqs NLopt::nlopt cxxopts::cxxopts)
 
-# executable for testing stuff
-add_executable(randomtest_expectation randomtest_expectation.cpp)
-target_link_libraries(randomtest_expectation PRIVATE erqs NLopt::nlopt cxxopts::cxxopts)
+  add_executable(randomtest_expectation randomtest_expectation.cpp)
+  target_link_libraries(randomtest_expectation PRIVATE erqs NLopt::nlopt cxxopts::cxxopts)
 
-# executable for testing stuff
-add_executable(randomtest_policy randomtest_policy.cpp)
-target_link_libraries(randomtest_policy PRIVATE erqs NLopt::nlopt cxxopts::cxxopts OpenMP::OpenMP_CXX)
+  add_executable(randomtest_policy randomtest_policy.cpp)
+  target_link_libraries(randomtest_policy PRIVATE erqs NLopt::nlopt cxxopts::cxxopts OpenMP::OpenMP_CXX)
 
+  add_executable(randomtest_io randomtest_io.cpp)
+  target_link_libraries(randomtest_io PRIVATE erqs NLopt::nlopt cxxopts::cxxopts)
 
-# executable for testing stuff
-add_executable(randomtest_io randomtest_io.cpp)
-target_link_libraries(randomtest_io PRIVATE erqs NLopt::nlopt cxxopts::cxxopts)
+  add_executable(randomtest_dense_skew randomtest_dense_skew.cpp)
+  target_link_libraries(randomtest_dense_skew PRIVATE erqs NLopt::nlopt cxxopts::cxxopts OpenMP::OpenMP_CXX)
+endif()
 
-find_package(argparse REQUIRED)
+# find_package(argparse REQUIRED)
 
 # executable for optimizing
 add_executable(opt opt.cpp)
-target_link_libraries(opt PRIVATE erqs NLopt::nlopt argparse::argparse)
-
-# executable for optimizing
-add_executable(randomtest_dense_skew randomtest_dense_skew.cpp)
-target_link_libraries(randomtest_dense_skew PRIVATE erqs NLopt::nlopt cxxopts::cxxopts OpenMP::OpenMP_CXX)
+target_link_libraries(opt PRIVATE erqs NLopt::nlopt cxxopts::cxxopts)
 
 # tests
-find_package(GTest REQUIRED)
+enable_testing()
+include(FetchContent)
+find_package(GTest QUIET)
+if(NOT GTest_FOUND)
+  FetchContent_Declare(
+    googletest
+    GIT_REPOSITORY https://github.com/google/googletest.git
+    GIT_TAG v1.15.2
+    GIT_SHALLOW TRUE
+  )
+  FetchContent_MakeAvailable(googletest)
+endif()
 add_executable(tests tests.cpp)
 target_link_libraries(tests PRIVATE GTest::gtest_main erqs NLopt::nlopt)
 include(GoogleTest)

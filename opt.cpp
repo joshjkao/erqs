@@ -5,7 +5,7 @@
 #include "quantumstate.hpp"
 #include "utility.hpp"
 #include "validation.hpp"
-#include <argparse/argparse.hpp>
+#include "cxxopts.hpp"
 #include <array>
 #include <chrono>
 #include <fstream>
@@ -32,24 +32,35 @@ void random_update(std::shared_ptr<SumState> root, std::mt19937 &gen) {
 }
 
 int main(int argc, char **argv) {
-  auto parser = argparse::ArgumentParser{"optimizer", "0.1"};
-  parser.add_argument("-H", "--hamiltonian");
-  parser.add_argument("-U", "--updates").scan<'d', size_t>();
-  parser.add_argument("-L", "--lambda").scan<'g', double>();
-  parser.add_argument("-S", "--start-temperature").scan<'g', double>();
-  parser.add_argument("-E", "--end-temperature").scan<'g', double>();
-  parser.add_argument("-O", "--output").default_value("out.csv");
-  parser.add_argument("--save-every").scan<'d', size_t>().default_value(100uz);
+  cxxopts::Options options("optimizer", "ERQS state optimizer");
+  options.add_options()
+      ("H,hamiltonian", "Hamiltonian input file",
+       cxxopts::value<std::string>())
+      ("U,updates", "Number of optimization updates",
+       cxxopts::value<size_t>())
+      ("L,lambda", "Memory penalty coefficient", cxxopts::value<double>())
+      ("S,start-temperature", "Starting Monte Carlo temperature",
+       cxxopts::value<double>())
+      ("E,end-temperature", "Ending Monte Carlo temperature",
+       cxxopts::value<double>())
+      ("O,output", "Output CSV file", cxxopts::value<std::string>()->default_value("out.csv"))
+      ("save-every", "Write output after this many updates",
+       cxxopts::value<size_t>()->default_value("100"))
+      ("h,help", "Print this help message");
 
-  parser.parse_args(argc, argv);
+  const auto result = options.parse(argc, argv);
+  if (result.count("help")) {
+    std::cout << options.help() << '\n';
+    return 0;
+  }
 
-  std::string h_file = parser.get<std::string>("--hamiltonian");
-  size_t num_updates = parser.get<size_t>("--updates");
-  double lambda = parser.get<double>("--lambda");
-  std::string out_file = parser.get<std::string>("--output");
-  const double T_start = parser.get<double>("--start-temperature");
-  const double T_end = parser.get<double>("--end-temperature");
-  size_t save_every = parser.get<size_t>("--save-every");
+  std::string h_file = result["hamiltonian"].as<std::string>();
+  size_t num_updates = result["updates"].as<size_t>();
+  double lambda = result["lambda"].as<double>();
+  std::string out_file = result["output"].as<std::string>();
+  const double T_start = result["start-temperature"].as<double>();
+  const double T_end = result["end-temperature"].as<double>();
+  size_t save_every = result["save-every"].as<size_t>();
 
   std::cout << "program parameters: " << "\n";
   std::cout << "using hamiltonian " << h_file << "\n";

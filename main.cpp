@@ -88,7 +88,10 @@ int main() {
   PauliOperator op4{
       .x = BitString{"0000"}, .y = BitString{"0000"}, .z = BitString{"0001"}};
 
-  PauliHamiltonian H{{1, 1, 1, 1}, {op1, op2, op3, op4}};
+  PauliHamiltonian H{{1, 1, 1, 1},
+                     {op1, op2, op3, op4},
+                     op1.x | op1.y | op1.z | op2.x | op2.y | op2.z |
+                         op3.x | op3.y | op3.z | op4.x | op4.y | op4.z};
 
   // auto conj = Operate(H, root);
 

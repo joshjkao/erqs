@@ -148,6 +148,7 @@ auto do_test(const TrialArgs &args) -> TrialResult {
 
   std::vector<double> coeffs;
   std::vector<PauliOperator> ops;
+  QSpace active_qubits{0};
 
   for (auto _ : std::views::iota(0uz, h_terms)) {
     BitString x = random_bitset();
@@ -155,9 +156,10 @@ auto do_test(const TrialArgs &args) -> TrialResult {
     BitString z = random_bitset() & ~x & ~y;
     coeffs.push_back(1);
     ops.emplace_back(x, y, z);
+    active_qubits |= x | y | z;
   }
 
-  PauliHamiltonian H{coeffs, ops};
+  PauliHamiltonian H{coeffs, ops, active_qubits};
   if (!Validate(H, CHECK_ALL)) {
     throw std::runtime_error("invalid hamiltonian");
   }
