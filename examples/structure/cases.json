@@ -1,0 +1,17 @@
+[
+  {
+    "name": "compact",
+    "hamiltonian": "hamiltonian.txt",
+    "state": "compact.state"
+  },
+  {
+    "name": "expanded",
+    "hamiltonian": "hamiltonian.txt",
+    "state": "expanded.state"
+  },
+  {
+    "name": "weak-term",
+    "hamiltonian": "hamiltonian.txt",
+    "state": "weak-term.state"
+  }
+]
