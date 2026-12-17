@@ -217,11 +217,11 @@ void CheckPauli(const PauliOperator &op, QSpace scope) {
 double Rayleigh(complex numerator, complex norm) {
   if (!(norm.real() > 0.) || !std::isfinite(norm.real())) {
     std::cout << std::endl;
-    throw std::domain_error("energy requires a finite, nonzero state norm");
+    throw NumericalFailure("energy requires a finite, nonzero state norm");
   }
   auto energy = numerator.real() / norm.real();
   if (!std::isfinite(energy))
-    throw std::domain_error("energy is not finite");
+    throw NumericalFailure("energy is not finite");
   return energy;
 }
 

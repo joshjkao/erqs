@@ -49,14 +49,22 @@ def is_trial_complete(out_file: Path, expected_updates: int) -> bool:
     """Verify output exists, is non-empty, and reached the final update step."""
     if not out_file.exists() or out_file.stat().st_size == 0:
         return False
-    # Fast check: read the last 256 bytes to verify the final update step was written
+    # Rows may exceed 256 bytes once proposal diagnostics are included. Read
+    # backwards until the complete final row is available, not a truncated tail.
     try:
         with open(out_file, "rb") as f:
-            f.seek(max(0, out_file.stat().st_size - 256))
-            tail = f.read().decode("utf-8", errors="ignore").strip()
+            end = f.seek(0, os.SEEK_END)
+            window = 256
+            while True:
+                start = max(0, end - window)
+                f.seek(start)
+                tail = f.read()
+                if start == 0 or b"\n" in tail.rstrip():
+                    break
+                window *= 2
+            tail = tail.decode("utf-8").strip()
             last_line = tail.splitlines()[-1]
-            # Adjust this check to match your CSV's first column (e.g., update step)
-            return str(expected_updates - 1) in last_line
+            return int(last_line.split(",", 1)[0]) == expected_updates - 1
     except Exception:
         return False
 

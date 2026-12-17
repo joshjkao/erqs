@@ -74,6 +74,10 @@ endif()
 add_executable(opt opt.cpp)
 target_link_libraries(opt PRIVATE erqs NLopt::nlopt cxxopts::cxxopts)
 
+# Controlled structural experiments share the optimizer update kernel.
+add_executable(opt_diagnostics opt_diagnostics.cpp)
+target_link_libraries(opt_diagnostics PRIVATE erqs NLopt::nlopt cxxopts::cxxopts)
+
 # tests
 enable_testing()
 include(FetchContent)
@@ -91,3 +95,14 @@ add_executable(tests tests.cpp)
 target_link_libraries(tests PRIVATE GTest::gtest_main erqs NLopt::nlopt)
 include(GoogleTest)
 gtest_discover_tests(tests)
+
+# Compile the optimizer's focused tests against the same update implementation.
+add_executable(opt_tests opt.cpp)
+target_compile_definitions(opt_tests PRIVATE ERQS_OPT_TESTING)
+target_link_libraries(opt_tests PRIVATE GTest::gtest_main erqs NLopt::nlopt cxxopts::cxxopts)
+gtest_discover_tests(opt_tests)
+
+add_executable(opt_diagnostics_tests opt_diagnostics.cpp)
+target_compile_definitions(opt_diagnostics_tests PRIVATE ERQS_DIAGNOSTICS_TESTING)
+target_link_libraries(opt_diagnostics_tests PRIVATE GTest::gtest_main erqs NLopt::nlopt cxxopts::cxxopts)
+gtest_discover_tests(opt_diagnostics_tests)

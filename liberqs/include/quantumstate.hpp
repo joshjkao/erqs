@@ -57,6 +57,8 @@ std ::shared_ptr<SumState> MakeSum(const std::vector<complex> &coeffs,
 std::shared_ptr<ProductState>
 MakeProduct(const std::vector<std::shared_ptr<SumState>> &states);
 
+// Parse a complete tree expression; malformed or trailing input is rejected.
+// Tree text does not encode DAG sharing.
 std::shared_ptr<SumState> FromString(std::string_view str);
 
 std::shared_ptr<SumState> Clone(const std::shared_ptr<SumState> &root);
@@ -99,6 +101,7 @@ void Print(const std::shared_ptr<PureState> &pure_ptr, size_t indent = 0);
 void Print(const std::shared_ptr<ProductState> &product_ptr, size_t indent = 0);
 void Print(const std::shared_ptr<SumState> &sum_ptr, size_t indent = 0);
 void Print(const ptr_variant &ptr, size_t indent = 0);
+// Round-trip coefficient precision, with shared nodes expanded as tree text.
 std::string Stringify(const std::shared_ptr<SumState> &state);
 
 void Flatten(std::shared_ptr<SumState> &root);

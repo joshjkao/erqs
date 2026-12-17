@@ -76,6 +76,66 @@ Short aliases are available: `-H`, `-U`, `-L`, `-S`, `-E`, and `-O` for the
 Hamiltonian, updates, lambda, start temperature, end temperature, and output
 options respectively.
 
+Pass `--seed 123` to replay a run. If omitted, a seed is generated and printed.
+The same seed, Hamiltonian, options, executable, and numerical environment
+reproduce the trajectory; timings are expected to differ. This is replay from
+initialization, not checkpoint/resume support. Temperature endpoints must be
+finite and positive, lambda must be finite, and `--save-every` must be positive.
+Zero updates writes an empty trajectory with a header and reports the initial
+optimized state; one update uses the starting temperature.
+
+The CSV retains its original six columns and one row per attempted update.
+`energy`, `memory` (distinct DAG nodes), `free_energy` (the objective
+`energy + lambda * memory`), and `max_depth` describe the current state after
+acceptance or rejection. `update_time_ms` still measures coefficient optimization
+in integer milliseconds. Additional columns record:
+
+- `temperature`, `move` (`add`, `unify`, `remove`), and `status` (`accepted`,
+  `metropolis_rejected`, `invalid_norm`, `invalid_cost`, or `numerical_rejected`).
+- `proposal_unchanged`: exact equality of ordered structure, coefficients, and
+  DAG sharing immediately after mutation, before simplification/minimization.
+  An unchanged proposal still undergoes coefficient optimization and acceptance.
+  The removal mutation includes the selected pruning and random removal;
+  absolute mode also performs its legacy root normalization first.
+- `proposed_energy`, `proposed_memory`, `proposed_cost`, and their `delta_*`
+  values relative to the current state before the attempt.
+- `acceptance_probability` and `acceptance_draw`. A draw is recorded only for
+  uphill candidates. Unavailable proposal/acceptance fields are empty.
+- `best_cost`, `attempt_time_ms` (the complete update, including diagnostics),
+  and `elapsed_time_ms` (since initialization began, including output work).
+- Coefficient local-update/normalization counts, zero-environment counts, and
+  numerical-failure stage, message, sweep/node indices and reproducer prefix.
+- `pruning_time_ms`: removal cleanup time, including root normalization in the
+  absolute mode, and excluding random removal and coefficient optimization.
+
+Coefficient optimization internally normalizes at entry and after every local
+update, then normalizes the root at exit. Explicitly classified numerical
+failures reject the candidate without an acceptance draw. The current/best
+states remain intact, and the executables save `<output>.failure_N.input.state`,
+`.candidate.state` and `.json` with RNG state and failure context. Configuration,
+programming and I/O errors remain fatal; initialization failures also remain
+fatal. Removal now uses `PruneRelative` by default. `--pruning-mode absolute`
+retains the previous absolute cleanup for comparisons; both modes use the same
+coefficient normalization. `--prune-threshold` defaults to `1e-10` and must be
+finite and nonnegative. A zero/unusable relative-pruned proposal is rejected
+before drawing a random term to remove. Add/unify and move probabilities are
+unchanged. See [relative pruning](docs/relative_pruning.md) for local-threshold
+semantics and numerical limitations.
+
+The `<output>.meta.json` sidecar records the actual 32-bit seed, options,
+initialization/mutation constants, coefficient-normalization/pruning policies,
+initial optimized metrics, and loaded
+Hamiltonian terms and masks. Floating-point values use round-trip precision.
+Keep this file with the CSV when comparing runs. The final console output
+distinguishes the current state from the best objective state.
+
+`opt` also accepts `--initial-state FILE` and can capture reusable DAG snapshots
+with `--state-output PREFIX --snapshot-every N`. The new `opt_diagnostics` target
+provides fixed-temperature recovery trajectories and repeated proposals from a
+fixed state. Its standard-library-only process runner is
+`python/structure_sweep.py`. See [Structural diagnostics](docs/structure_diagnostics.md)
+for the CLI, controlled examples, output schema, and analysis workflow.
+
 ### Randomized checks and experiments
 
 First configure with `-DERQS_BUILD_RANDOMTESTS=ON` and build. These programs
@@ -112,6 +172,10 @@ with CTest:
 cmake --build build --target tests
 ctest --test-dir build --output-on-failure
 ```
+
+The default build also includes `opt_tests`, which compiles the optimizer's
+deterministic tests from `opt.cpp`. Run only those cases with
+`ctest --test-dir build -R '^Optimizer\.' --output-on-failure`.
 
 ## Python sweep
 

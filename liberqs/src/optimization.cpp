@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -322,7 +324,7 @@ void RemoveSingles(std::shared_ptr<SumState> &root) {
 void Normalize_slow(std::shared_ptr<SumState> &root) {
   auto self_inner = Inner_slow(root, root);
   if (!(self_inner.real() > 0.) || !std::isfinite(self_inner.real()))
-    throw std::domain_error(
+    throw NumericalFailure(
         "normalization requires a finite, nonzero state norm");
   auto norm = std::sqrt(self_inner.real());
   for (auto &coeff : root->coeffs) {
@@ -333,11 +335,249 @@ void Normalize_slow(std::shared_ptr<SumState> &root) {
 void Normalize(std::shared_ptr<SumState> &root) {
   auto squared_norm = Norm(root);
   if (!(squared_norm > 0.) || !std::isfinite(squared_norm))
-    throw std::domain_error(
+    throw NumericalFailure(
         "normalization requires a finite, nonzero state norm");
   auto norm = std::sqrt(squared_norm);
   for (auto &coeff : root->coeffs) {
     coeff /= norm;
+  }
+}
+
+namespace {
+// A signed real component, kept outside double's exponent range until storage.
+// Using separate real/imaginary components avoids losing a small component
+// while extracting a common scale from a complex coefficient.
+struct BinaryScale {
+  double fraction = 0.;
+  int exponent = 0;
+
+  explicit BinaryScale(double value = 0.) {
+    if (!std::isfinite(value))
+      throw NumericalFailure("internal normalization: nonfinite coefficient");
+    fraction = std::frexp(value, &exponent);
+  }
+
+  static int Exponent(std::int64_t value) {
+    if (value < std::numeric_limits<int>::min() ||
+        value > std::numeric_limits<int>::max())
+      throw NumericalFailure("internal normalization: exponent range exceeded");
+    return static_cast<int>(value);
+  }
+
+  BinaryScale operator*(const BinaryScale &other) const {
+    if (fraction == 0. || other.fraction == 0.)
+      return BinaryScale{};
+    BinaryScale result(fraction * other.fraction);
+    result.exponent = Exponent(static_cast<std::int64_t>(exponent) +
+                               other.exponent + result.exponent);
+    return result;
+  }
+
+  double Stored(int common_exponent = 0) const {
+    if (fraction == 0.)
+      return fraction;
+    const auto shift = static_cast<std::int64_t>(exponent) - common_exponent;
+    if (shift < std::numeric_limits<int>::min() ||
+        shift > std::numeric_limits<int>::max())
+      throw NumericalFailure("internal normalization: unrepresentable scale");
+    const double result = std::scalbn(fraction, static_cast<int>(shift));
+    if (!std::isfinite(result) || result == 0.)
+      throw NumericalFailure(
+          "internal normalization: coefficient component overflow/underflow");
+    return result;
+  }
+};
+
+struct ScaledCoefficient {
+  BinaryScale real, imag;
+  complex Stored(int exponent = 0) const {
+    return {real.Stored(exponent), imag.Stored(exponent)};
+  }
+};
+
+class InternalNormalization {
+public:
+  explicit InternalNormalization(const std::shared_ptr<SumState> &root,
+                                 std::optional<double> pruning_threshold = {})
+      : root_(root.get()), pruning_threshold_(pruning_threshold) {}
+
+  void Sum(const std::shared_ptr<SumState> &sum) {
+    std::vector<ptr_variant> children;
+    std::vector<ScaledCoefficient> effective;
+    int common = std::numeric_limits<int>::min();
+    for (size_t i = 0; i < sum->states.size(); ++i) {
+      BinaryScale scale(1.);
+      children.push_back(std::visit(
+          [&](const auto &child) -> ptr_variant {
+            using T = typename std::decay_t<decltype(child)>::element_type;
+            if constexpr (std::is_same_v<T, PureState>) {
+              return child; // Pure nodes are never modified, including scratch.
+            } else {
+              scale = product_scales_.at(child.get());
+              return products_.at(child.get());
+            }
+          }, sum->states[i]));
+      const auto c = sum->coeffs[i];
+      ScaledCoefficient value{BinaryScale(c.real()) * scale,
+                              BinaryScale(c.imag()) * scale};
+      for (const auto &part : {value.real, value.imag})
+        if (part.fraction != 0.)
+          common = std::max(common, part.exponent);
+      effective.push_back(value);
+    }
+
+    std::vector<complex> coeffs;
+    for (const auto &value : effective)
+      coeffs.push_back(value.Stored(common));
+    auto scratch = MakeSum(coeffs, children);
+    std::vector<bool> keep;
+    if (pruning_threshold_)
+      keep.resize(coeffs.size(), false);
+    BinaryScale removed;
+    if (common != std::numeric_limits<int>::min()) {
+      const double squared_norm = Norm(scratch);
+      double bound = 0.;
+      for (const auto c : coeffs)
+        bound += std::abs(c);
+      // With unit-norm children, bound^2 bounds the sum of absolute Gram
+      // contributions. Reject cancellation below a conservative roundoff
+      // screen; a computed zero is not evidence of an exactly zero vector.
+      const double uncertainty = 64. * std::numeric_limits<double>::epsilon() *
+                                 bound * bound;
+      if (!std::isfinite(squared_norm) || squared_norm <= uncertainty)
+        throw NumericalFailure(
+            "internal normalization: unresolved or nonpositive norm");
+      const double norm = std::sqrt(squared_norm);
+      // A normalized child has unit norm (or a zero removed scale), so these
+      // are exactly the local relative term magnitudes in the original graph.
+      // Freeze every mask before any pruning or descendant mutation occurs.
+      if (pruning_threshold_)
+        for (size_t i = 0; i < coeffs.size(); ++i)
+          keep[i] = coeffs[i] != complex{} &&
+                    std::abs(coeffs[i]) / norm >= *pruning_threshold_;
+      if (sum.get() == root_ && !pruning_threshold_) {
+        for (size_t i = 0; i < effective.size(); ++i)
+          scratch->coeffs[i] = effective[i].Stored();
+      } else {
+        for (auto &c : scratch->coeffs) {
+          const auto old = c;
+          c /= norm;
+          if (!std::isfinite(c.real()) || !std::isfinite(c.imag()) ||
+              (old.real() != 0. && c.real() == 0.) ||
+              (old.imag() != 0. && c.imag() == 0.))
+            throw NumericalFailure(
+                "internal normalization: unrepresentable normalized coefficient");
+        }
+      }
+      removed = BinaryScale(norm);
+      removed.exponent = BinaryScale::Exponent(
+          static_cast<std::int64_t>(removed.exponent) + common);
+    }
+    sums_.emplace(sum.get(), scratch);
+    sum_scales_.emplace(sum.get(), removed);
+    if (pruning_threshold_)
+      keep_.emplace(sum.get(), std::move(keep));
+    pending_.emplace_back(sum, std::move(scratch));
+  }
+
+  const std::vector<bool> &Keep(const SumState *sum) const {
+    return keep_.at(sum);
+  }
+
+  void Product(const std::shared_ptr<ProductState> &product) {
+    std::vector<std::shared_ptr<SumState>> factors;
+    BinaryScale scale(1.);
+    for (const auto &factor : product->states) {
+      factors.push_back(sums_.at(factor.get()));
+      scale = scale * sum_scales_.at(factor.get());
+    }
+    products_.emplace(product.get(), MakeProduct(factors));
+    product_scales_.emplace(product.get(), scale);
+  }
+
+  void Commit() noexcept {
+    for (auto &[original, scratch] : pending_)
+      original->coeffs.swap(scratch->coeffs);
+  }
+
+private:
+  const SumState *root_;
+  std::optional<double> pruning_threshold_;
+  std::unordered_map<const SumState *, std::vector<bool>> keep_;
+  std::unordered_map<const SumState *, std::shared_ptr<SumState>> sums_;
+  std::unordered_map<const ProductState *, std::shared_ptr<ProductState>> products_;
+  std::unordered_map<const SumState *, BinaryScale> sum_scales_;
+  std::unordered_map<const ProductState *, BinaryScale> product_scales_;
+  std::vector<std::pair<std::shared_ptr<SumState>, std::shared_ptr<SumState>>> pending_;
+};
+} // namespace
+
+void NormalizeInternal(const std::shared_ptr<SumState> &root) {
+  if (!root)
+    throw std::invalid_argument("internal normalization requires a root");
+  InternalNormalization plan(root);
+  Visitor visitor{[&](auto sum) { plan.Sum(sum); },
+                  [&](auto product) { plan.Product(product); }, [](auto) {}};
+  InvokeBottomUp(visitor, root);
+  plan.Commit();
+}
+
+void PruneRelative(const std::shared_ptr<SumState> &root, double threshold) {
+  if (!root || !std::isfinite(threshold) || threshold < 0.)
+    throw std::invalid_argument(
+        "relative pruning requires a root and a finite nonnegative threshold");
+
+  // Build a normalized scratch view solely for scoring; never commit its
+  // coefficients. In particular, the root need not fit in a unit-child gauge.
+  InternalNormalization scores(root, threshold);
+  Visitor score_visitor{[&](auto sum) { scores.Sum(sum); },
+                        [&](auto product) { scores.Product(product); },
+                        [](auto) {}};
+  InvokeBottomUp(score_visitor, root);
+
+  struct Replacement {
+    std::shared_ptr<SumState> original;
+    std::vector<complex> coeffs;
+    std::vector<ptr_variant> states;
+  };
+  std::vector<Replacement> replacements;
+  std::unordered_map<const SumState *, bool> sums_nonzero;
+  std::unordered_map<const ProductState *, bool> products_nonzero;
+  Visitor prune_visitor{
+      [&](const std::shared_ptr<SumState> &sum) {
+        Replacement next{sum, {}, {}};
+        const auto &keep = scores.Keep(sum.get());
+        for (size_t i = 0; i < keep.size(); ++i) {
+          if (!keep[i])
+            continue;
+          if (const auto *product =
+                  std::get_if<std::shared_ptr<ProductState>>(&sum->states[i]);
+              product && !products_nonzero.at(product->get()))
+            continue;
+          next.coeffs.push_back(sum->coeffs[i]);
+          next.states.push_back(sum->states[i]);
+        }
+        const bool nonzero = !next.coeffs.empty();
+        if (!nonzero) {
+          next.coeffs.push_back(0.);
+          next.states.push_back(MakePure(sum->space, QSpace{}));
+        }
+        sums_nonzero.emplace(sum.get(), nonzero);
+        replacements.push_back(std::move(next));
+      },
+      [&](const std::shared_ptr<ProductState> &product) {
+        products_nonzero.emplace(
+            product.get(), std::ranges::all_of(product->states, [&](const auto &factor) {
+              return sums_nonzero.at(factor.get());
+            }));
+      },
+      [](auto) {}};
+  InvokeBottomUp(prune_visitor, root);
+  // All allocations and numerical checks have succeeded. Shared sums are
+  // updated once, and all retained references still point to those same nodes.
+  for (auto &next : replacements) {
+    next.original->coeffs.swap(next.coeffs);
+    next.original->states.swap(next.states);
   }
 }
 

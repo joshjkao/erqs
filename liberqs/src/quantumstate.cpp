@@ -3,6 +3,9 @@
 #include <cassert>
 #include <functional>
 #include <iostream>
+#include <iomanip>
+#include <limits>
+#include <locale>
 #include <memory>
 #include <random>
 #include <ranges>
@@ -91,6 +94,8 @@ static void skip_whitespace(std::string_view &sv) {
   auto first = sv.find_first_not_of(" \t\n\r");
   if (first != std::string_view::npos) {
     sv.remove_prefix(first);
+  } else {
+    sv = {};
   }
 }
 void sync_with_stream(std::string_view &view, std::ispanstream &iss) {
@@ -142,8 +147,11 @@ parse_helper_var(std::string_view &input) {
   }
 
   std::ispanstream iss{input};
+  iss.imbue(std::locale::classic());
   complex c;
-  iss >> c >> std::ws;
+  if (!(iss >> c))
+    throw std::runtime_error("parse_helper_var: invalid coefficient");
+  iss >> std::ws;
 
   if (iss.peek() == '{') {
     sync_with_stream(input, iss);
@@ -169,7 +177,8 @@ parse_helper_var(std::string_view &input) {
   } else {
     QSpace space;
     BitString bits;
-    iss >> space >> bits;
+    if (!(iss >> space >> bits))
+      throw std::runtime_error("parse_helper_var: invalid basis state");
 
     // 2. Sync the stream for leaf nodes too!
     sync_with_stream(input, iss);
@@ -178,7 +187,11 @@ parse_helper_var(std::string_view &input) {
   }
 }
 std::shared_ptr<SumState> FromString(std::string_view input) {
-  return parse_helper_sum(input);
+  auto state = parse_helper_sum(input);
+  skip_whitespace(input);
+  if (!input.empty())
+    throw std::runtime_error("FromString: unexpected trailing input");
+  return state;
 }
 
 static std::string get_indentation(size_t indent) {
@@ -234,6 +247,8 @@ void Print(const ptr_variant &ptr, size_t indent) {
 
 std::string Stringify(const std::shared_ptr<SumState> &state) {
   std::stringstream ss{};
+  ss.imbue(std::locale::classic());
+  ss << std::setprecision(std::numeric_limits<double>::max_digits10);
   PrintToStream(ss, state);
   return ss.str();
 }

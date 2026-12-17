@@ -123,8 +123,10 @@ std::vector<double> Eigenvectors(Matrix &matrix) {
   std::vector<complex> work(static_cast<size_t>(length));
   zheev_("V", "U", &n, matrix.data.data(), &n, eigenvalues.data(),
          work.data(), &length, real_work.data(), &info);
-  if (info != 0)
-    throw std::runtime_error("Hermitian eigensolve failed");
+  if (info < 0)
+    throw std::invalid_argument("Hermitian eigensolve received an invalid argument");
+  if (info > 0)
+    throw NumericalFailure("Hermitian eigensolve did not converge");
   return eigenvalues;
 }
 
@@ -141,17 +143,22 @@ LocalProblem Solve(Matrix metric, Matrix h, bool affine) {
     if (metric(i, i).real() > 0.)
       scale[i] = 1. / std::sqrt(metric(i, i).real());
   for (size_t j = 0; j < n; ++j)
-    for (size_t i = 0; i < n; ++i) {
-      metric(i, j) *= scale[i] * scale[j];
-      h(i, j) *= scale[i] * scale[j];
-      if (!std::isfinite(std::abs(metric(i, j))) || !std::isfinite(std::abs(h(i, j))))
-        throw std::domain_error("nonfinite coefficient-update matrix");
-      h_scale = std::max(h_scale, std::abs(h(i, j)));
+    for (size_t i = 0; i <= j; ++i) {
+      // The scale product can overflow for subnormal metric diagonals even
+      // when the scaled entries are finite. Apply the factors separately,
+      // then mirror one triangle to preserve exact Hermitian symmetry.
+      const complex metric_value = (metric(i, j) * scale[i]) * scale[j];
+      const complex h_value = (h(i, j) * scale[i]) * scale[j];
+      if (!std::isfinite(std::abs(metric_value)) || !std::isfinite(std::abs(h_value)))
+        throw NumericalFailure("nonfinite coefficient-update matrix");
+      metric.SetHermitian(i, j, metric_value);
+      h.SetHermitian(i, j, h_value);
+      h_scale = std::max(h_scale, std::abs(h_value));
     }
   auto spectrum = Eigenvectors(metric);
   const double cutoff = 1e-12 * spectrum.back();
   if (!(cutoff > 0.) || spectrum.front() < -cutoff)
-    throw std::domain_error("coefficient metric is not positive semidefinite");
+    throw NumericalFailure("coefficient metric is not positive semidefinite");
   const size_t zero = static_cast<size_t>(
       std::upper_bound(spectrum.begin(), spectrum.end(), cutoff) - spectrum.begin());
   const size_t rank = n - zero;
@@ -221,13 +228,15 @@ LocalProblem Solve(Matrix metric, Matrix h, bool affine) {
 } // namespace
 
 double OptimizeCoefficients_local(const PauliHamiltonian &h, State &root,
-                                  State &state) {
+                                  State &state, CoefficientOptimizationStats *stats) {
   erqs::CheckHamiltonian(h, root->space);
   if (state->space.none() && state != root)
     throw std::invalid_argument("a non-root update requires nonempty scope");
   auto [bypass, env] = Environment(state.get()).At(root);
   if (!env)
     throw std::invalid_argument("the selected coefficient node is outside the root");
+  if (stats)
+    ++stats->local_updates;
   const auto old = state->coeffs;
   const double before = ExpectedValue(h, root);
   if (h.operators.empty())
@@ -238,8 +247,16 @@ double OptimizeCoefficients_local(const PauliHamiltonian &h, State &root,
   const size_t n = old.size() + first;
   Matrix metric(n, n), heff(n, n);
   const double env_norm = contraction.Apply(env.get(), env.get()).real();
-  if (env_norm == 0.)
+  if (!std::isfinite(env_norm) || env_norm < 0.)
+    throw NumericalFailure("invalid coefficient-update environment norm");
+  if (env_norm == 0.) {
+    if (stats)
+      ++stats->zero_environment_updates;
     return before;
+  }
+  if (stats && (!stats->min_positive_environment_norm ||
+                env_norm < *stats->min_positive_environment_norm))
+    stats->min_positive_environment_norm = env_norm;
 
   PauliHamiltonian local;
   for (size_t t = 0; t < h.operators.size(); ++t) {
@@ -286,7 +303,7 @@ double OptimizeCoefficients_local(const PauliHamiltonian &h, State &root,
     double energy;
     try {
       energy = ExpectedValue(h, root);
-    } catch (const std::domain_error &) {
+    } catch (const NumericalFailure &) {
       energy = std::numeric_limits<double>::infinity();
     } catch (...) {
       state->coeffs = old;
@@ -343,20 +360,53 @@ double OptimizeCoefficients_local(const PauliHamiltonian &h, State &root,
   return before;
 }
 
-double OptimizeCoefficients(const PauliHamiltonian &h, State &root) {
-  auto nodes = CollectSums(root);
-  std::erase_if(nodes, [&](const State &node) {
-    return node != root && node->space.none();
-  });
-  double energy = ExpectedValue(h, root);
-  constexpr size_t max_sweeps = 32;
-  for (size_t sweep = 0; sweep < max_sweeps; ++sweep) {
-    const auto previous = energy;
-    for (auto &node : nodes)
-      energy = OptimizeCoefficients_local(h, root, node);
-    if (previous - energy <= 1e-10 * std::max(1., std::abs(previous)))
-      break;
+double OptimizeCoefficients(const PauliHamiltonian &h, State &root,
+                            CoefficientOptimizationStats *stats) {
+  erqs::CheckHamiltonian(h, root->space);
+  if (stats)
+    *stats = {};
+  std::string stage = "entry_normalization";
+  std::optional<size_t> sweep_index, node_index;
+  try {
+    NormalizeInternal(root);
+    if (stats)
+      ++stats->internal_normalizations;
+    auto nodes = CollectSums(root);
+    std::erase_if(nodes, [&](const State &node) {
+      return node != root && node->space.none();
+    });
+    stage = "entry_energy";
+    double energy = ExpectedValue(h, root);
+    constexpr size_t max_sweeps = 32;
+    for (size_t sweep = 0; sweep < max_sweeps; ++sweep) {
+      sweep_index = sweep;
+      if (stats)
+        ++stats->sweeps;
+      const auto previous = energy;
+      for (size_t index = 0; index < nodes.size(); ++index) {
+        node_index = index;
+        stage = "local_update";
+        OptimizeCoefficients_local(h, root, nodes[index], stats);
+        stage = "post_update_normalization";
+        NormalizeInternal(root);
+        if (stats)
+          ++stats->internal_normalizations;
+        stage = "post_update_energy";
+        energy = ExpectedValue(h, root);
+      }
+      if (previous - energy <= 1e-10 * std::max(1., std::abs(previous)))
+        break;
+    }
+    sweep_index.reset();
+    node_index.reset();
+    stage = "final_root_normalization";
+    Normalize(root);
+    stage = "final_energy";
+    return ExpectedValue(h, root);
+  } catch (NumericalFailure &error) {
+    error.stage = stage;
+    error.sweep = sweep_index;
+    error.node = node_index;
+    throw;
   }
-  Normalize(root);
-  return ExpectedValue(h, root);
 }
